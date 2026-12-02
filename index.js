@@ -5,22 +5,41 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 
-const PORT = 3009;
+const PORT = 3011;
 const app = express();
 
 app.use(express.json());
 
 app.use(express.urlencoded({ extended: true }));
 app.use(cors());
-app.use('/uploads', express.static('uploads'));
+app.use((req, res, next) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Credentials", true);
+  next();
+});
 
-// MySQL Connection
+
+app.use('/app/uploads', express.static(path.join(__dirname, 'app/uploads')));
+
+// MySQL Connection local
 const db = mysql.createConnection({
   host: 'localhost',
   user: 'root',
   password: '',
   database: 'maniaedu_erp'
 });
+
+
+
+// MySQL Connection Production
+// const db = mysql.createConnection({
+//   host: '119.18.55.247',
+//   user: 'martonfinger_schoolzenerp_user',
+//   password: '75Me%+%7kF(FusK2',
+//   database: 'martonfinger_schoolzenerp_db'
+// });
 
 db.connect(function (err) {
   if (err) {
@@ -30,10 +49,16 @@ db.connect(function (err) {
   console.log('✅ MySQL Connected');
 });
 
+
+// =============================================
+// ✅ FIXED: MULTER STORAGE WITH app/uploads/
+// =============================================
+
+
+
 const storage = multer.diskStorage({
   destination: function (req, file, cb) {
-    // Save to temp folder first
-    const tempPath = path.join(__dirname, 'uploads', 'temp');
+    const tempPath = path.join(__dirname, 'app', 'uploads', 'temp');
     if (!fs.existsSync(tempPath)) {
       fs.mkdirSync(tempPath, { recursive: true });
     }
@@ -42,12 +67,10 @@ const storage = multer.diskStorage({
   filename: function (req, file, cb) {
     const timestamp = Date.now();
     const ext = path.extname(file.originalname);
-    // Use original filename to avoid issues
     const uniqueName = `${timestamp}_${file.originalname}`;
     cb(null, uniqueName);
   }
 });
-
 
 const upload = multer({ 
   storage: storage, 
@@ -61,6 +84,9 @@ const upload = multer({
     }
   }
 });
+
+
+
 
 
 // =========================
@@ -111,72 +137,150 @@ const getNextDocumentNumber = async (db, student_id) => {
 };
 
 
+// =============================================
+// 
+// ;
 
-// =========================
-// STUDENT REGISTRATION ID FUNCTIONS
-// =========================
-const generateStudentId = async (db) => {
-  return new Promise((resolve, reject) => {
-    const sql = "SELECT student_id FROM student_registration ORDER BY id DESC LIMIT 1";
-    db.query(sql, function (err, result) {
-      if (err) return reject(err);
-      
-      let newId = 'STU00001';
-      if (result.length > 0 && result[0].student_id) {
-        const lastId = result[0].student_id;
-        const numMatch = lastId.match(/\d+/);
-        if (numMatch) {
-          const lastNum = parseInt(numMatch[0]);
-          const nextNum = lastNum + 1;
-          newId = `STU${nextNum.toString().padStart(5, '0')}`;
-        }
-      }
-      resolve(newId);
+
+const allMonths = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+
+
+// =============================================
+// GENERATE STUDENT ID - SCHOOL WISE
+// =============================================
+const generateStudentId = async (db, school_id) => {
+    return new Promise((resolve, reject) => {
+        const sql = `
+            SELECT student_id FROM student_registration 
+            WHERE school_id = ? 
+            ORDER BY id DESC LIMIT 1
+        `;
+        
+        db.query(sql, [school_id], (err, result) => {
+            if (err) return reject(err);
+            
+            let nextNumber = 1;
+            if (result.length > 0 && result[0].student_id) {
+                // ✅ FIX: Only extract last 5 digits
+                const lastId = result[0].student_id;
+                const lastFive = lastId.slice(-5);
+                const num = parseInt(lastFive, 10);
+                if (!isNaN(num)) {
+                    nextNumber = num + 1;
+                }
+            }
+            
+            const paddedNumber = nextNumber.toString().padStart(5, '0');
+            resolve(`STU${paddedNumber}`);
+        });
     });
-  });
 };
 
-const generateRegistrationId = async (db) => {
-  return new Promise((resolve, reject) => {
-    const sql = "SELECT registration_id FROM student_registration ORDER BY id DESC LIMIT 1";
-    db.query(sql, function (err, result) {
-      if (err) return reject(err);
-      
-      let newId = 'REG00001';
-      if (result.length > 0 && result[0].registration_id) {
-        const lastId = result[0].registration_id;
-        const numMatch = lastId.match(/\d+/);
-        if (numMatch) {
-          const lastNum = parseInt(numMatch[0]);
-          const nextNum = lastNum + 1;
-          newId = `REG${nextNum.toString().padStart(5, '0')}`;
-        }
-      }
-      resolve(newId);
+// =============================================
+// GENERATE REGISTRATION ID - SCHOOL WISE
+// =============================================
+const generateRegistrationId = async (db, school_id) => {
+    return new Promise((resolve, reject) => {
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, '0');
+        const yearMonth = `${year}${month}`;
+        
+        const sql = `
+            SELECT registration_id FROM student_registration 
+            WHERE school_id = ? AND registration_id LIKE ? 
+            ORDER BY id DESC LIMIT 1
+        `;
+        
+        db.query(sql, [school_id, `RG${year}%`], (err, result) => {
+            if (err) return reject(err);
+            
+            let nextNumber = 1;
+            if (result.length > 0 && result[0].registration_id) {
+                // ✅ FIX: Extract only last 5 digits
+                const lastId = result[0].registration_id;
+                const match = lastId.match(/(\d{5})$/);
+                if (match) {
+                    nextNumber = parseInt(match[1], 10) + 1;
+                }
+            }
+            
+            const paddedNumber = nextNumber.toString().padStart(5, '0');
+            resolve(`RG${yearMonth}${paddedNumber}`);
+        });
     });
-  });
 };
 
-const generateAdmissionNo = async (db) => {
-  return new Promise((resolve, reject) => {
-    const sql = "SELECT admission_No FROM student_registration ORDER BY id DESC LIMIT 1";
-    db.query(sql, function (err, result) {
-      if (err) return reject(err);
-      
-      let newId = 'ADM00001';
-      if (result.length > 0 && result[0].admission_No) {
-        const lastId = result[0].admission_No;
-        const numMatch = lastId.match(/\d+/);
-        if (numMatch) {
-          const lastNum = parseInt(numMatch[0]);
-          const nextNum = lastNum + 1;
-          newId = `ADM${nextNum.toString().padStart(5, '0')}`;
-        }
-      }
-      resolve(newId);
+// =============================================
+// GENERATE ADMISSION NO - SCHOOL WISE
+// =============================================
+const generateAdmissionNo = async (db, school_id) => {
+    return new Promise((resolve, reject) => {
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = String(now.getMonth() + 1).padStart(2, '0');
+        const yearMonth = `${year}${month}`;
+        
+        const sql = `
+            SELECT admission_No FROM student_registration 
+            WHERE school_id = ? AND admission_No LIKE ? 
+            ORDER BY id DESC LIMIT 1
+        `;
+        
+        db.query(sql, [school_id, `ADM${year}%`], (err, result) => {
+            if (err) return reject(err);
+            
+            let nextNumber = 1;
+            if (result.length > 0 && result[0].admission_No) {
+                // ✅ FIX: Extract only last 5 digits
+                const lastId = result[0].admission_No;
+                const match = lastId.match(/(\d{5})$/);
+                if (match) {
+                    nextNumber = parseInt(match[1], 10) + 1;
+                }
+            }
+            
+            const paddedNumber = nextNumber.toString().padStart(5, '0');
+            resolve(`ADM${yearMonth}${paddedNumber}`);
+        });
     });
-  });
 };
+
+
+// =============================================
+// GENERATE ROLL NUMBER - STARTS FROM 101 FOR EACH SCHOOL
+// =============================================
+const generateRollNumber = async (db, school_id, class_id, section_id, session_id) => {
+    return new Promise((resolve, reject) => {
+        // ✅ Get the maximum roll number for this school, class, section, session
+        const sql = `
+            SELECT class_roll_number FROM student_details 
+            WHERE school_id = ? AND class_id = ? AND section_id = ? AND session_id = ?
+            ORDER BY CAST(class_roll_number AS UNSIGNED) DESC 
+            LIMIT 1
+        `;
+        
+        db.query(sql, [school_id, class_id, section_id, session_id], (err, result) => {
+            if (err) return reject(err);
+            
+            let nextNumber = 101; // ✅ START FROM 101
+            
+            if (result.length > 0 && result[0].class_roll_number) {
+                const currentMax = parseInt(result[0].class_roll_number);
+                if (!isNaN(currentMax) && currentMax >= 101) {
+                    nextNumber = currentMax + 1;
+                }
+            }
+            
+            resolve(nextNumber.toString());
+        });
+    });
+};
+
+
 
 // Get current date time
 const getCurrentDateTime = () => {
@@ -199,7 +303,7 @@ const getCurrentDateTime = () => {
 // Gallery upload configuration
 const galleryStorage = multer.diskStorage({
   destination: function (req, file, cb) {
-    const galleryDir = path.join(__dirname, 'uploads', 'gallery');
+   const galleryDir = path.join(__dirname, 'app', 'uploads', 'gallery');
     if (!fs.existsSync(galleryDir)) {
       fs.mkdirSync(galleryDir, { recursive: true });
     }
@@ -241,8 +345,123 @@ const generateGalleryId = async (db) => {
   });
 };
 
+// =========================
+// GENERATE FEE STRUCTURE ID FUNCTION
+// =========================
+async function generateFeeStructureId(db) {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT fee_structure_id FROM master_fee_structure ORDER BY id DESC LIMIT 1";
+    
+    db.query(sql, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      
+      let nextNumber = 1;
+      if (result && result.length > 0 && result[0].fee_structure_id) {
+        const lastId = result[0].fee_structure_id;
+        const match = lastId.match(/^FS(\d+)$/);
+        if (match) {
+          nextNumber = parseInt(match[1]) + 1;
+        }
+      }
+      
+      const paddedNumber = nextNumber.toString().padStart(4, '0');
+      resolve(`FS${paddedNumber}`);
+    });
+  });
+}
+
+// Add this to server.js - Database Migration for Transport Route
+app.get('/erp/transport-route-migrate', (req, res) => {
+    const { school_id } = req.query;
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+    
+    // Step 1: Check if school_id column exists
+    const checkColumnSql = `
+        SELECT COLUMN_NAME 
+        FROM INFORMATION_SCHEMA.COLUMNS 
+        WHERE TABLE_NAME = 'master_transport_route' 
+        AND COLUMN_NAME = 'school_id'
+    `;
+    
+    db.query(checkColumnSql, (err, result) => {
+        if (err) {
+            console.error('Error checking column:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error checking database',
+                error: err.message
+            });
+        }
+        
+        let columnExists = result.length > 0;
+        
+        if (!columnExists) {
+            // Step 2: Add school_id column if it doesn't exist
+            const alterSql = `
+                ALTER TABLE master_transport_route 
+                ADD COLUMN school_id VARCHAR(50) DEFAULT NULL
+            `;
+            
+            db.query(alterSql, (err) => {
+                if (err) {
+                    console.error('Error adding column:', err);
+                    return res.status(500).json({
+                        success: false,
+                        message: 'Failed to add school_id column',
+                        error: err.message
+                    });
+                }
+                console.log('✅ school_id column added successfully');
+                updateSchoolIds(school_id, res);
+            });
+        } else {
+            updateSchoolIds(school_id, res);
+        }
+    });
+});
+
+function updateSchoolIds(school_id, res) {
+    // Step 3: Update existing records with the school_id
+    const updateSql = `
+        UPDATE master_transport_route 
+        SET school_id = ? 
+        WHERE school_id IS NULL OR school_id = '' OR school_id = '1'
+    `;
+    
+    db.query(updateSql, [school_id], (err, result) => {
+        if (err) {
+            console.error('Error updating school_ids:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to update school_ids',
+                error: err.message
+            });
+        }
+        
+        console.log(`✅ Updated ${result.affectedRows} rows with school_id: ${school_id}`);
+        
+        res.json({
+            success: true,
+            message: 'Migration completed successfully',
+            data: {
+                rows_updated: result.affectedRows,
+                school_id: school_id
+            }
+        });
+    });
+}
+
 // 1. GET ALL GALLERY ITEMS
-app.get('/api/gallery', (req, res) => {
+app.get('/erp/gallery', (req, res) => {
   const sql = `
     SELECT g.*, et.event_name as category_name
     FROM gallery_master g
@@ -258,7 +477,7 @@ app.get('/api/gallery', (req, res) => {
 });
 
 // 2. GET SINGLE GALLERY ITEM
-app.get('/api/gallery/:gallery_id', (req, res) => {
+app.get('/erp/gallery/:gallery_id', (req, res) => {
   const { gallery_id } = req.params;
   
   const sql = `
@@ -280,7 +499,7 @@ app.get('/api/gallery/:gallery_id', (req, res) => {
 });
 
 // 3. CREATE GALLERY ITEM
-app.post('/api/gallery', galleryUpload.single('media'), async (req, res) => {
+app.post('/erp/gallery', galleryUpload.single('media'), async (req, res) => {
   const {
     title, description, gallery_type, category_id, event_date,
     tags, is_featured, status, created_by
@@ -324,7 +543,7 @@ app.post('/api/gallery', galleryUpload.single('media'), async (req, res) => {
 });
 
 // 4. UPDATE GALLERY ITEM
-app.put('/api/gallery/:gallery_id', galleryUpload.single('media'), (req, res) => {
+app.put('/erp/gallery/:gallery_id', galleryUpload.single('media'), (req, res) => {
   const { gallery_id } = req.params;
   const {
     title, description, gallery_type, category_id, event_date,
@@ -361,7 +580,7 @@ app.put('/api/gallery/:gallery_id', galleryUpload.single('media'), (req, res) =>
 });
 
 // 5. DELETE GALLERY ITEM
-app.delete('/api/gallery/:gallery_id', (req, res) => {
+app.delete('/erp/gallery/:gallery_id', (req, res) => {
   const { gallery_id } = req.params;
   const currentDateTime = getCurrentDateTime();
   
@@ -383,7 +602,7 @@ app.delete('/api/gallery/:gallery_id', (req, res) => {
 });
 
 // 6. GET GALLERY STATS
-app.get('/api/gallery/stats', (req, res) => {
+app.get('/erp/gallery/stats', (req, res) => {
   const sql = `
     SELECT 
       COUNT(*) as total,
@@ -400,7 +619,7 @@ app.get('/api/gallery/stats', (req, res) => {
 });
 
 // 7. GET FEATURED GALLERY
-app.get('/api/gallery/featured', (req, res) => {
+app.get('/erp/gallery/featured', (req, res) => {
   const sql = `
     SELECT * FROM gallery_master 
     WHERE is_featured = 'Yes' AND status = 'Active'
@@ -413,7 +632,7 @@ app.get('/api/gallery/featured', (req, res) => {
 });
 
 // 8. GET RECENT GALLERY
-app.get('/api/gallery/recent', (req, res) => {
+app.get('/erp/gallery/recent', (req, res) => {
   const sql = `
     SELECT * FROM gallery_master 
     WHERE status = 'Active'
@@ -431,96 +650,1820 @@ console.log('✅ Gallery APIs loaded');
 // API ENDPOINTS
 // =========================
 
-// GET generated IDs for student (WITHOUT folder creation)
-app.get('/generate-ids', async function (req, res) {
-  try {
-    // Get next student ID
-    let student_id = 'STU00001';
-    const studentSql = "SELECT student_id FROM student_registration ORDER BY id DESC LIMIT 1";
-    const studentResult = await new Promise((resolve, reject) => {
-      db.query(studentSql, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+// =============================================
+// GET GENERATED IDs - FIXED
+// =============================================
+app.get('/erp/generate-ids', async (req, res) => {
+    const { school_id } = req.query;
     
-    if (studentResult.length > 0 && studentResult[0].student_id) {
-      const lastId = studentResult[0].student_id;
-      const numMatch = lastId.match(/\d+/);
-      if (numMatch) {
-        const lastNum = parseInt(numMatch[0]);
-        const nextNum = lastNum + 1;
-        student_id = `STU${nextNum.toString().padStart(5, '0')}`;
-      }
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
     
-    // Get next registration ID
-    let registration_id = 'REG00001';
-    const regSql = "SELECT registration_id FROM student_registration ORDER BY id DESC LIMIT 1";
-    const regResult = await new Promise((resolve, reject) => {
-      db.query(regSql, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+    try {
+        const student_id = await generateStudentId(db, school_id);
+        const registration_id = await generateRegistrationId(db, school_id);
+        const admission_no = await generateAdmissionNo(db, school_id);
+        
+        console.log('📝 Generated IDs for school:', school_id);
+        console.log('  Student ID:', student_id);
+        console.log('  Registration ID:', registration_id);
+        console.log('  Admission No:', admission_no);
+        
+        res.json({
+            success: true,
+            data: { 
+                student_id, 
+                registration_id, 
+                admission_no 
+            }
+        });
+    } catch (error) {
+        console.error('Error generating IDs:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error generating IDs',
+            error: error.message
+        });
+    }
+});
+
+// =============================================
+// STAFF APIs - COMPLETE WITH NORMALIZED TABLES
+// =============================================
+
+// =============================================
+// GENERATE STAFF IDS - SCHOOL WISE (RECURSIVE - FIXED)
+// =============================================
+const generateEmployeeId = async (db, school_id, startNum = 1) => {
+  return new Promise((resolve, reject) => {
+    const candidateId = `EMP${startNum.toString().padStart(5, '0')}`;
     
-    if (regResult.length > 0 && regResult[0].registration_id) {
-      const lastId = regResult[0].registration_id;
-      const numMatch = lastId.match(/\d+/);
-      if (numMatch) {
-        const lastNum = parseInt(numMatch[0]);
-        const nextNum = lastNum + 1;
-        registration_id = `REG${nextNum.toString().padStart(5, '0')}`;
+    const checkSql = "SELECT COUNT(*) as count FROM staff WHERE employee_id = ? AND school_id = ?";
+    db.query(checkSql, [candidateId, school_id], (err, countResult) => {
+      if (err) return reject(err);
+      
+      if (countResult[0].count === 0) {
+        console.log(`✅ Available Employee ID for school ${school_id}: ${candidateId}`);
+        resolve(candidateId);
+      } else {
+        console.log(`⚠️ ${candidateId} already exists for school ${school_id}, trying ${startNum + 1}...`);
+        generateEmployeeId(db, school_id, startNum + 1)
+          .then(resolve)
+          .catch(reject);
       }
+    });
+  });
+};
+
+ const generateStaffRegistrationId = async (db, school_id, startNum = 1) => {
+  return new Promise((resolve, reject) => {
+    const candidateId = `STAFFREG${startNum.toString().padStart(5, '0')}`;
+    
+    const checkSql = "SELECT COUNT(*) as count FROM staff WHERE registration_id = ? AND school_id = ?";
+    db.query(checkSql, [candidateId, school_id], (err, countResult) => {
+      if (err) return reject(err);
+      
+      if (countResult[0].count === 0) {
+        console.log(`✅ Available Registration ID for school ${school_id}: ${candidateId}`);
+        resolve(candidateId);
+      } else {
+        console.log(`⚠️ ${candidateId} already exists for school ${school_id}, trying ${startNum + 1}...`);
+        generateStaffRegistrationId(db, school_id, startNum + 1)
+          .then(resolve)
+          .catch(reject);
+      }
+    });
+  });
+};
+
+// =============================================
+// GET DISTRICTS BY STATE
+// =============================================
+
+app.get('/erp/districts/by-state/:stateId', (req, res) => {
+  const stateId = req.params.stateId;
+  const sql = "SELECT id, district_id, district_name FROM master_district WHERE state_id = ? ORDER BY district_name ASC";
+  
+  db.query(sql, [stateId], (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err });
+    res.json({ success: true, data: result });
+  });
+});
+
+
+// =============================================
+// GET STAFF - SCHOOL WISE (FIXED - NO DUPLICATES)
+// =============================================
+app.get('/erp/staff', (req, res) => {
+    const { school_id } = req.query;
+    
+    console.log('📊 Fetching staff for school:', school_id);
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
     
-    // Get next admission number
-    let admission_no = 'ADM00001';
-    const admSql = "SELECT admission_No FROM student_registration ORDER BY id DESC LIMIT 1";
-    const admResult = await new Promise((resolve, reject) => {
-      db.query(admSql, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
+    const sql = `
+        SELECT DISTINCT
+            s.id,
+            s.school_id,
+            s.employee_id,
+            s.registration_id,
+            s.first_name,
+            s.last_name,
+            s.gender,
+            s.dob,
+            s.blood_group,
+            s.mobile,
+            s.secondary_mobile,
+            s.email,
+            s.password,
+            s.department_id,
+            s.designation_id,
+            s.joining_date,
+            s.role_id,
+            s.subject_id,
+            s.access_permission,
+            s.basic_salary,
+            s.profile_photo,
+            s.status,
+            s.created_at,
+            s.updated_at,
+            s.created_by,
+            s.updated_by,
+            d.department_name,
+            des.designation_name,
+            r.role as role_name,
+            sa.address as current_address,
+            sa.city as current_city,
+            sa.state_id as current_state_id,
+            sa.district_id as current_district_id,
+            sa.pincode as current_pincode,
+            spa.address as permanent_address,
+            spa.city as permanent_city,
+            spa.state_id as permanent_state_id,
+            spa.district_id as permanent_district_id,
+            spa.pincode as permanent_pincode,
+            st.state_name as current_state_name,
+            dist.district_name as current_district_name,
+            pst.state_name as permanent_state_name,
+            pdist.district_name as permanent_district_name
+        FROM staff s
+        LEFT JOIN staff_departments_master d ON s.department_id = d.department_id
+        LEFT JOIN staff_designation_master des ON s.designation_id = des.designation_id
+        LEFT JOIN role_master r ON s.role_id = r.role_id
+        LEFT JOIN (
+            SELECT DISTINCT employee_id, school_id, address_type, address, city, state_id, district_id, pincode
+            FROM staff_address
+            WHERE status = 'Active'
+        ) sa ON s.employee_id = sa.employee_id AND sa.address_type = 'current' AND sa.school_id = s.school_id
+        LEFT JOIN (
+            SELECT DISTINCT employee_id, school_id, address_type, address, city, state_id, district_id, pincode
+            FROM staff_address
+            WHERE status = 'Active'
+        ) spa ON s.employee_id = spa.employee_id AND spa.address_type = 'permanent' AND spa.school_id = s.school_id
+        LEFT JOIN master_state st ON sa.state_id = st.state_id
+        LEFT JOIN master_district dist ON sa.district_id = dist.district_id
+        LEFT JOIN master_state pst ON spa.state_id = pst.state_id
+        LEFT JOIN master_district pdist ON spa.district_id = pdist.district_id
+        WHERE s.school_id = ?
+        ORDER BY s.id DESC
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('❌ Error fetching staff:', err);
+            return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+            });
+        }
+        
+        // Remove passwords from response
+        const safeResult = result.map(staff => {
+            delete staff.password;
+            return staff;
+        });
+        
+        console.log(`✅ Found ${safeResult.length} staff members for school:`, school_id);
+        res.json({ success: true, data: safeResult });
     });
-    
-    if (admResult.length > 0 && admResult[0].admission_No) {
-      const lastId = admResult[0].admission_No;
-      const numMatch = lastId.match(/\d+/);
-      if (numMatch) {
-        const lastNum = parseInt(numMatch[0]);
-        const nextNum = lastNum + 1;
-        admission_no = `ADM${nextNum.toString().padStart(5, '0')}`;
-      }
-    }
-    
-    // ❌ REMOVED folder creation code
-    
-    res.json({
-      success: true,
-      data: { 
-        student_id, 
-        registration_id, 
-        admission_no,
-        folder_created: false
-      }
-    });
-  } catch (error) {
-    console.error('Error generating IDs:', error);
-    res.status(500).json({
+});
+
+// =============================================
+// GET SINGLE STAFF - COMPLETE FIXED (NO DUPLICATES)
+// =============================================
+app.get('/erp/staff/:id', async (req, res) => {
+  const id = req.params.id;
+  const { school_id } = req.query;
+  
+  console.log('🔍 Fetching staff details for ID:', id, 'School:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
       success: false,
-      message: 'Error generating IDs',
-      error: error
+      message: 'School ID is required'
+    });
+  }
+  
+  try {
+    // ✅ FIXED: Using DISTINCT and subqueries to prevent duplicates
+    const staffSql = `
+      SELECT DISTINCT
+        s.id,
+        s.school_id,
+        s.employee_id,
+        s.registration_id,
+        s.first_name,
+        s.last_name,
+        s.gender,
+        s.dob,
+        s.blood_group,
+        s.mobile,
+        s.secondary_mobile,
+        s.email,
+        s.password,
+        s.department_id,
+        s.designation_id,
+        s.joining_date,
+        s.role_id,
+        s.subject_id,
+        s.access_permission,
+        s.basic_salary,
+        s.profile_photo,
+        s.status,
+        s.created_at,
+        s.updated_at,
+        s.created_by,
+        s.updated_by,
+        d.department_name,
+        des.designation_name,
+        r.role as role_name,
+        sa.address as current_address,
+        sa.city as current_city,
+        sa.state_id as current_state_id,
+        sa.district_id as current_district_id,
+        sa.pincode as current_pincode,
+        spa.address as permanent_address,
+        spa.city as permanent_city,
+        spa.state_id as permanent_state_id,
+        spa.district_id as permanent_district_id,
+        spa.pincode as permanent_pincode,
+        st.state_name as current_state_name,
+        dist.district_name as current_district_name,
+        pst.state_name as permanent_state_name,
+        pdist.district_name as permanent_district_name
+      FROM staff s
+      LEFT JOIN staff_departments_master d ON s.department_id = d.department_id
+      LEFT JOIN staff_designation_master des ON s.designation_id = des.designation_id
+      LEFT JOIN role_master r ON s.role_id = r.role_id
+      LEFT JOIN (
+        SELECT DISTINCT employee_id, school_id, address, city, state_id, district_id, pincode
+        FROM staff_address
+        WHERE address_type = 'current' AND status = 'Active'
+      ) sa ON s.employee_id = sa.employee_id AND sa.school_id = s.school_id
+      LEFT JOIN (
+        SELECT DISTINCT employee_id, school_id, address, city, state_id, district_id, pincode
+        FROM staff_address
+        WHERE address_type = 'permanent' AND status = 'Active'
+      ) spa ON s.employee_id = spa.employee_id AND spa.school_id = s.school_id
+      LEFT JOIN master_state st ON sa.state_id = st.state_id
+      LEFT JOIN master_district dist ON sa.district_id = dist.district_id
+      LEFT JOIN master_state pst ON spa.state_id = pst.state_id
+      LEFT JOIN master_district pdist ON spa.district_id = pdist.district_id
+      WHERE s.id = ? AND s.school_id = ?
+    `;
+    
+    const staffResult = await new Promise((resolve, reject) => {
+      db.query(staffSql, [id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Staff query error:', err);
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+    
+    if (staffResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Staff not found' 
+      });
+    }
+    
+    const staff = staffResult[0];
+    const employee_id = staff.employee_id;
+    
+    console.log('✅ Staff found:', employee_id);
+    
+    // ✅ REMOVE PASSWORD
+    delete staff.password;
+    
+    // ✅ PARSE SUBJECT ID
+    let subjects = [];
+    if (staff.subject_id) {
+      try {
+        const subjectIds = JSON.parse(staff.subject_id);
+        if (Array.isArray(subjectIds) && subjectIds.length > 0) {
+          const placeholders = subjectIds.map(() => '?').join(',');
+          const subjectSql = `
+            SELECT subject_id, subject_name 
+            FROM master_subjects 
+            WHERE subject_id IN (${placeholders})
+          `;
+          const subjectResult = await new Promise((resolve, reject) => {
+            db.query(subjectSql, subjectIds, (err, result) => {
+              if (err) reject(err);
+              else resolve(result);
+            });
+          });
+          subjects = subjectResult;
+        }
+      } catch(e) {
+        console.error('Error parsing subjects:', e);
+      }
+    }
+    
+    // ✅ PARSE ACCESS PERMISSION
+    let permissions = [];
+    if (staff.access_permission) {
+      try {
+        permissions = JSON.parse(staff.access_permission);
+      } catch(e) {
+        permissions = [];
+      }
+    }
+    staff.access_permission = permissions;
+    
+    // =============================================
+    // ✅ FETCH EXPERIENCE - FIXED WITH DISTINCT
+    // =============================================
+    const expSql = `
+      SELECT DISTINCT * FROM staff_experience 
+      WHERE employee_id = ? AND school_id = ? 
+      ORDER BY id DESC
+    `;
+    const experience = await new Promise((resolve, reject) => {
+      db.query(expSql, [employee_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Experience query error:', err);
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+    console.log('✅ Experience found:', experience.length);
+    
+    // =============================================
+    // ✅ FETCH FAMILY - FIXED WITH DISTINCT
+    // =============================================
+    const familySql = `
+      SELECT DISTINCT * FROM staff_family 
+      WHERE employee_id = ? AND school_id = ? 
+      ORDER BY id DESC
+    `;
+    const family = await new Promise((resolve, reject) => {
+      db.query(familySql, [employee_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Family query error:', err);
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+    console.log('✅ Family found:', family.length);
+    
+    // =============================================
+    // ✅ FETCH EMERGENCY CONTACTS - FIXED WITH DISTINCT
+    // =============================================
+    const emergencySql = `
+      SELECT DISTINCT * FROM staff_emergency_contact 
+      WHERE employee_id = ? AND school_id = ? 
+      ORDER BY id DESC
+    `;
+    const emergency = await new Promise((resolve, reject) => {
+      db.query(emergencySql, [employee_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Emergency query error:', err);
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+    console.log('✅ Emergency found:', emergency.length);
+    
+    // =============================================
+    // ✅ FETCH EDUCATION - FIXED WITH DISTINCT
+    // =============================================
+    const eduSql = `
+      SELECT DISTINCT * FROM staff_education 
+      WHERE employee_id = ? AND school_id = ? 
+      ORDER BY id DESC
+    `;
+    const education = await new Promise((resolve, reject) => {
+      db.query(eduSql, [employee_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Education query error:', err);
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+    console.log('✅ Education found:', education.length);
+    
+    // =============================================
+    // ✅ FETCH DOCUMENTS - FIXED WITH DISTINCT
+    // =============================================
+    const docSql = `
+      SELECT DISTINCT 
+        d.id,
+        d.employee_id,
+        d.document_type_id,
+        d.document_name_url,
+        d.created_at,
+        d.created_by,
+        d.school_id,
+        dt.document_name as document_type_name
+      FROM staff_document d
+      LEFT JOIN master_staff_document_type dt 
+        ON d.document_type_id = dt.document_type_id
+      WHERE d.employee_id = ? AND d.school_id = ? 
+      ORDER BY d.id DESC
+    `;
+    const documents = await new Promise((resolve, reject) => {
+      db.query(docSql, [employee_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Documents query error:', err);
+          reject(err);
+        } else {
+          resolve(result);
+        }
+      });
+    });
+    console.log('✅ Documents found:', documents.length);
+    
+    // =============================================
+    // ✅ FETCH BANK DETAILS - FIXED
+    // =============================================
+    const bankSql = `
+      SELECT DISTINCT * FROM staff_bank_details 
+      WHERE employee_id = ? AND status = 'Active'
+    `;
+    let bankDetails = null;
+    try {
+      const bankResult = await new Promise((resolve, reject) => {
+        db.query(bankSql, [employee_id], (err, result) => {
+          if (err) {
+            console.error('❌ Bank details query error:', err);
+            reject(err);
+          } else {
+            resolve(result);
+          }
+        });
+      });
+      bankDetails = bankResult[0] || null;
+      console.log('✅ Bank details found:', bankDetails ? 'Yes' : 'No');
+    } catch (bankError) {
+      console.error('⚠️ Bank details error (table may not exist):', bankError.message);
+      bankDetails = null;
+    }
+    
+    // =============================================
+    // ✅ FINAL RESPONSE
+    // =============================================
+    res.json({ 
+      success: true, 
+      data: staff,
+      subjects: subjects,
+      experience: experience,
+      family: family,
+      emergency: emergency,
+      education: education,
+      documents: documents,
+      bank_details: bankDetails
+    });
+    
+    console.log('✅ All data sent successfully');
+    
+  } catch (error) {
+    console.error('❌ Error fetching staff:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message,
+      stack: error.stack 
     });
   }
 });
+
+// =============================================
+// CREATE STAFF - FIXED (Supports both JSON & FormData)
+// =============================================
+app.post('/erp/staff', upload.any(), async (req, res) => {
+    console.log('=========================================');
+    console.log('📝 STAFF REGISTRATION REQUEST RECEIVED');
+    console.log('=========================================');
+    
+    try {
+        let data = {};
+        
+        if (!req.body || Object.keys(req.body).length === 0) {
+            console.log('⚠️ Empty request body received');
+            return res.status(400).json({
+                success: false,
+                message: 'No data received. Please send staff data.'
+            });
+        }
+        
+        if (req.body.staff_data) {
+            try {
+                if (typeof req.body.staff_data === 'string') {
+                    data = JSON.parse(req.body.staff_data);
+                } else {
+                    data = req.body.staff_data;
+                }
+            } catch (e) {
+                console.error('❌ Failed to parse staff_data:', e);
+                data = req.body;
+            }
+        } else {
+            data = req.body;
+        }
+        
+        console.log('📝 Parsed data keys:', Object.keys(data));
+        console.log('📝 First name:', data.first_name);
+        console.log('📝 Mobile:', data.mobile);
+        
+        if (!data.first_name) {
+            return res.status(400).json({
+                success: false,
+                message: 'First name is required'
+            });
+        }
+        if (!data.mobile) {
+            return res.status(400).json({
+                success: false,
+                message: 'Mobile number is required'
+            });
+        }
+        if (!data.email) {
+            return res.status(400).json({
+                success: false,
+                message: 'Email is required'
+            });
+        }
+        if (!data.password) {
+            return res.status(400).json({
+                success: false,
+                message: 'Password is required'
+            });
+        }
+        
+        const school_id = data.school_id || 'SCH00001';
+        const currentDateTime = getCurrentDateTime();
+        
+        const employee_id = await generateEmployeeId(db, school_id);
+        const registration_id = await generateStaffRegistrationId(db, school_id);
+        
+        console.log('📝 Generated IDs:', { employee_id, registration_id });
+        
+        let photoPath = null;
+        const photoFile = req.files?.find(f => f.fieldname === 'profile_photo');
+        
+        if (photoFile) {
+            const staffDir = path.join(__dirname, 'app', 'uploads', 'staff', school_id, employee_id);
+            if (!fs.existsSync(staffDir)) {
+                fs.mkdirSync(staffDir, { recursive: true });
+            }
+            const ext = path.extname(photoFile.originalname);
+            const filename = `profile_${employee_id}${ext}`;
+            const targetPath = path.join(staffDir, filename);
+            
+            if (photoFile.path && fs.existsSync(photoFile.path)) {
+                fs.renameSync(photoFile.path, targetPath);
+                // ✅ ✅ ✅ FIX: REMOVED /app/
+                photoPath = `uploads/staff/${school_id}/${employee_id}/${filename}`;
+                console.log('✅ Profile photo saved:', photoPath);
+            }
+        }
+        
+        const staffData = {
+            school_id: school_id,
+            employee_id: employee_id,
+            registration_id: registration_id,
+            first_name: data.first_name,
+            last_name: data.last_name || '',
+            gender: data.gender || null,
+            dob: data.dob || null,
+            blood_group: data.blood_group || null,
+            mobile: data.mobile,
+            secondary_mobile: data.secondary_mobile || null,
+            email: data.email,
+            password: data.password,
+            department_id: data.department_id || null,
+            designation_id: data.designation_id || null,
+            joining_date: data.joining_date || null,
+            role_id: data.role_id || null,
+            subject_id: data.subject_id || null,
+            access_permission: data.access_permission || null,
+            basic_salary: data.basic_salary || 0,
+            profile_photo: photoPath,
+            status: data.status || 'Active',
+            created_at: currentDateTime,
+            created_by: data.created_by || 'admin'
+        };
+        
+        Object.keys(staffData).forEach(key => {
+            if (staffData[key] === undefined) delete staffData[key];
+        });
+        
+        console.log('📝 Inserting staff...');
+        
+        const staffResult = await new Promise((resolve, reject) => {
+            db.query("INSERT INTO staff SET ?", staffData, (err, result) => {
+                if (err) {
+                    console.error('❌ Staff insert error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ Staff inserted, ID:', result.insertId);
+                    resolve(result);
+                }
+            });
+        });
+        
+        if (data.current_address || data.current_city || data.current_state_id) {
+            const currentAddressData = {
+                employee_id: employee_id,
+                school_id: school_id,
+                address_type: 'current',
+                address: data.current_address || null,
+                city: data.current_city || null,
+                state_id: data.current_state_id || null,
+                district_id: data.current_district_id || null,
+                pincode: data.current_pincode || null,
+                country: 'India',
+                status: 'Active',
+                created_at: currentDateTime,
+                created_by: data.created_by || 'admin'
+            };
+            
+            Object.keys(currentAddressData).forEach(key => {
+                if (currentAddressData[key] === undefined) delete currentAddressData[key];
+            });
+            
+            await new Promise((resolve, reject) => {
+                db.query("INSERT INTO staff_address SET ?", currentAddressData, (err) => {
+                    if (err) {
+                        console.error('❌ Current address insert error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Current address inserted');
+                        resolve();
+                    }
+                });
+            });
+        }
+        
+        if (data.permanent_address || data.permanent_city || data.permanent_state_id) {
+            const permanentAddressData = {
+                employee_id: employee_id,
+                school_id: school_id,
+                address_type: 'permanent',
+                address: data.permanent_address || null,
+                city: data.permanent_city || null,
+                state_id: data.permanent_state_id || null,
+                district_id: data.permanent_district_id || null,
+                pincode: data.permanent_pincode || null,
+                country: 'India',
+                status: 'Active',
+                created_at: currentDateTime,
+                created_by: data.created_by || 'admin'
+            };
+            
+            Object.keys(permanentAddressData).forEach(key => {
+                if (permanentAddressData[key] === undefined) delete permanentAddressData[key];
+            });
+            
+            await new Promise((resolve, reject) => {
+                db.query("INSERT INTO staff_address SET ?", permanentAddressData, (err) => {
+                    if (err) {
+                        console.error('❌ Permanent address insert error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Permanent address inserted');
+                        resolve();
+                    }
+                });
+            });
+        }
+        
+        if (data.experience) {
+            let experienceArray = [];
+            if (Array.isArray(data.experience)) {
+                experienceArray = data.experience;
+            } else if (typeof data.experience === 'object' && data.experience !== null) {
+                experienceArray = [data.experience];
+            }
+            
+            for (const exp of experienceArray) {
+                if (!exp.company_name && !exp.designation) continue;
+                
+                const expData = {
+                    employee_id: employee_id,
+                    school_id: school_id,
+                    company_name: exp.company_name || '',
+                    designation: exp.designation_name || exp.designation || '',
+                    designation_id: exp.designation_id || null,
+                    start_date: exp.start_date || null,
+                    end_date: exp.end_date || null,
+                    is_current: exp.is_current || 'No',
+                    total_experience_years: exp.total_experience_years || null,
+                    remarks: exp.remarks || null,
+                    status: 'Active',
+                    created_at: currentDateTime,
+                    created_by: data.created_by || 'admin'
+                };
+                
+                Object.keys(expData).forEach(key => {
+                    if (expData[key] === undefined) delete expData[key];
+                });
+                
+                await new Promise((resolve, reject) => {
+                    db.query("INSERT INTO staff_experience SET ?", expData, (err) => {
+                        if (err) console.error('❌ Experience insert error:', err);
+                        else console.log('✅ Experience inserted');
+                        resolve();
+                    });
+                });
+            }
+        }
+        
+        const documentFiles = req.files?.filter(f => f.fieldname !== 'profile_photo') || [];
+        console.log('📎 Document files:', documentFiles.length);
+        
+        for (let i = 0; i < documentFiles.length; i++) {
+            const file = documentFiles[i];
+            
+            let document_type_id = 'SDT001';
+            for (const key in req.body) {
+                if (key.startsWith('document_type_id_') && req.body[key]) {
+                    document_type_id = req.body[key];
+                    break;
+                }
+            }
+            
+            const staffDir = path.join(__dirname, 'app', 'uploads', 'staff', school_id, employee_id, 'documents');
+            if (!fs.existsSync(staffDir)) {
+                fs.mkdirSync(staffDir, { recursive: true });
+            }
+            
+            const ext = path.extname(file.originalname);
+            const timestamp = Date.now();
+            const filename = `doc_${timestamp}_${file.originalname}`;
+            const targetPath = path.join(staffDir, filename);
+            
+            if (file.path && fs.existsSync(file.path)) {
+                fs.renameSync(file.path, targetPath);
+            }
+            
+            // ✅ ✅ ✅ FIX: REMOVED /app/
+            const docUrl = `uploads/staff/${school_id}/${employee_id}/documents/${filename}`;
+            
+            await new Promise((resolve, reject) => {
+                db.query(
+                    `INSERT INTO staff_document 
+                    (employee_id, document_type_id, document_name_url, created_at, created_by, school_id) 
+                    VALUES (?, ?, ?, ?, ?, ?)`,
+                    [employee_id, document_type_id, docUrl, currentDateTime, data.created_by || 'admin', school_id],
+                    (err) => {
+                        if (err) console.error(`❌ Document ${i+1} insert error:`, err);
+                        else console.log(`✅ Document ${i+1} inserted`);
+                        resolve();
+                    }
+                );
+            });
+        }
+        
+        console.log('✅ Staff registration complete!');
+        
+        res.json({
+            success: true,
+            message: 'Staff registered successfully',
+            data: {
+                id: staffResult.insertId,
+                employee_id: employee_id,
+                registration_id: registration_id,
+                profile_photo: photoPath
+            }
+        });
+        
+    } catch (error) {
+        console.error('❌ Error:', error);
+        console.error('❌ Stack:', error.stack);
+        res.status(500).json({ 
+            success: false, 
+            message: error.message || 'Staff registration failed',
+            error: error.stack 
+        });
+    }
+});
+
+// =============================================
+// UPDATE STAFF - COMPLETE WITH ALL TABLES
+
+app.put('/erp/staff/:id', upload.any(), async (req, res) => {
+    const staffId = req.params.id;
+    const { school_id } = req.query;
+    
+    console.log('🔵 PUT Request for staff ID:', staffId, 'School:', school_id);
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+    
+    try {
+        let data = {};
+        if (req.body.staff_data) {
+            try {
+                data = JSON.parse(req.body.staff_data);
+            } catch (e) {
+                data = req.body;
+            }
+        } else {
+            data = req.body;
+        }
+        
+        // ✅ FIX: Format date function - YYYY-MM-DD
+        const formatDateForDB = (dateStr) => {
+            if (!dateStr) return null;
+            // Agar already YYYY-MM-DD hai toh waisa hi rakho
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+                return dateStr;
+            }
+            // ISO string se sirf date part lo
+            try {
+                const date = new Date(dateStr);
+                if (isNaN(date.getTime())) return null;
+                return date.toISOString().split('T')[0]; // YYYY-MM-DD
+            } catch (e) {
+                return null;
+            }
+        };
+        
+        const getExistingSql = "SELECT * FROM staff WHERE id = ? AND school_id = ?";
+        const existingStaff = await new Promise((resolve, reject) => {
+            db.query(getExistingSql, [staffId, school_id], (err, result) => {
+                if (err) {
+                    console.error('❌ Get existing staff error:', err);
+                    reject(err);
+                } else {
+                    resolve(result[0]);
+                }
+            });
+        });
+        
+        if (!existingStaff) {
+            return res.status(404).json({
+                success: false,
+                message: 'Staff not found for this school'
+            });
+        }
+        
+        const currentDateTime = getCurrentDateTime();
+        const employee_id = existingStaff.employee_id;
+        
+        // ✅ HANDLE PROFILE PHOTO
+        let photoPath = existingStaff.profile_photo;
+        const photoFile = req.files?.find(f => f.fieldname === 'profile_photo');
+        
+        if (photoFile) {
+            const staffDir = path.join(__dirname, 'app', 'uploads', 'staff', school_id, employee_id);
+            if (!fs.existsSync(staffDir)) {
+                fs.mkdirSync(staffDir, { recursive: true });
+            }
+            if (existingStaff.profile_photo) {
+                const oldPath = path.join(__dirname, existingStaff.profile_photo);
+                if (fs.existsSync(oldPath)) {
+                    fs.unlinkSync(oldPath);
+                }
+            }
+            const ext = path.extname(photoFile.originalname);
+            const filename = `profile_${employee_id}${ext}`;
+            const targetPath = path.join(staffDir, filename);
+            
+            if (photoFile.path && fs.existsSync(photoFile.path)) {
+                fs.renameSync(photoFile.path, targetPath);
+                // ✅ FIXED: REMOVED /app/
+                photoPath = `uploads/staff/${school_id}/${employee_id}/${filename}`;
+                console.log('✅ Profile photo saved:', photoPath);
+            }
+        }
+        
+        // ✅ UPDATE DATA - DATES FORMATTED
+        const updateData = {
+            first_name: data.first_name,
+            last_name: data.last_name || '',
+            gender: data.gender || null,
+            dob: formatDateForDB(data.dob),  // ✅ FIXED
+            blood_group: data.blood_group || null,
+            mobile: data.mobile,
+            secondary_mobile: data.secondary_mobile || null,
+            email: data.email,
+            department_id: data.department_id || null,
+            designation_id: data.designation_id || null,
+            joining_date: formatDateForDB(data.joining_date),  // ✅ FIXED
+            role_id: data.role_id || null,
+            subject_id: data.subject_id || null,
+            access_permission: data.access_permission || null,
+            basic_salary: data.basic_salary || 0,
+            profile_photo: photoPath,
+            status: data.status || 'Active',
+            updated_at: currentDateTime,
+            updated_by: data.updated_by || 'admin'
+        };
+        
+        // ✅ ONLY UPDATE PASSWORD IF PROVIDED
+        if (data.password && data.password.trim() !== '') {
+            updateData.password = data.password;
+        }
+        
+        // ✅ REMOVE UNDEFINED VALUES
+        Object.keys(updateData).forEach(key => {
+            if (updateData[key] === undefined) delete updateData[key];
+        });
+        
+        console.log('📝 Update Data:', JSON.stringify(updateData, null, 2));
+        
+        // ✅ UPDATE STAFF
+        await new Promise((resolve, reject) => {
+            db.query(
+                "UPDATE staff SET ? WHERE id = ? AND school_id = ?",
+                [updateData, staffId, school_id],
+                (err) => {
+                    if (err) {
+                        console.error('❌ Update staff error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Staff updated');
+                        resolve();
+                    }
+                }
+            );
+        });
+        
+        // ✅ DELETE EXISTING ADDRESSES
+        await new Promise((resolve, reject) => {
+            db.query(
+                "DELETE FROM staff_address WHERE employee_id = ? AND school_id = ?",
+                [employee_id, school_id],
+                (err) => {
+                    if (err) {
+                        console.error('❌ Delete address error:', err);
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                }
+            );
+        });
+        
+        // ✅ INSERT CURRENT ADDRESS
+        if (data.current_address || data.current_city || data.current_state_id) {
+            const currentAddressData = {
+                employee_id: employee_id,
+                school_id: school_id,
+                address_type: 'current',
+                address: data.current_address || null,
+                city: data.current_city || null,
+                state_id: data.current_state_id || null,
+                district_id: data.current_district_id || null,
+                pincode: data.current_pincode || null,
+                country: data.current_country || 'India',
+                status: 'Active',
+                created_at: currentDateTime,
+                created_by: data.updated_by || 'admin'
+            };
+            
+            Object.keys(currentAddressData).forEach(key => {
+                if (currentAddressData[key] === undefined) delete currentAddressData[key];
+            });
+            
+            await new Promise((resolve, reject) => {
+                db.query("INSERT INTO staff_address SET ?", currentAddressData, (err) => {
+                    if (err) {
+                        console.error('❌ Insert current address error:', err);
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                });
+            });
+        }
+        
+        // ✅ INSERT PERMANENT ADDRESS
+        if (data.permanent_address || data.permanent_city || data.permanent_state_id) {
+            const permanentAddressData = {
+                employee_id: employee_id,
+                school_id: school_id,
+                address_type: 'permanent',
+                address: data.permanent_address || null,
+                city: data.permanent_city || null,
+                state_id: data.permanent_state_id || null,
+                district_id: data.permanent_district_id || null,
+                pincode: data.permanent_pincode || null,
+                country: data.permanent_country || 'India',
+                status: 'Active',
+                created_at: currentDateTime,
+                created_by: data.updated_by || 'admin'
+            };
+            
+            Object.keys(permanentAddressData).forEach(key => {
+                if (permanentAddressData[key] === undefined) delete permanentAddressData[key];
+            });
+            
+            await new Promise((resolve, reject) => {
+                db.query("INSERT INTO staff_address SET ?", permanentAddressData, (err) => {
+                    if (err) {
+                        console.error('❌ Insert permanent address error:', err);
+                        reject(err);
+                    } else {
+                        resolve();
+                    }
+                });
+            });
+        }
+        
+        // ✅ UPDATE EXPERIENCE
+        await new Promise((resolve, reject) => {
+            db.query(
+                "DELETE FROM staff_experience WHERE employee_id = ? AND school_id = ?",
+                [employee_id, school_id],
+                (err) => {
+                    if (err) reject(err);
+                    else resolve();
+                }
+            );
+        });
+        
+        if (data.experience) {
+            let experienceArray = [];
+            if (Array.isArray(data.experience)) {
+                experienceArray = data.experience;
+            } else if (typeof data.experience === 'object' && data.experience !== null) {
+                experienceArray = [data.experience];
+            }
+            
+            for (const exp of experienceArray) {
+                if (!exp.company_name && !exp.designation) continue;
+                
+                const expData = {
+                    employee_id: employee_id,
+                    school_id: school_id,
+                    company_name: exp.company_name || '',
+                    designation: exp.designation_name || exp.designation || '',
+                    designation_id: exp.designation_id || null,
+                    start_date: formatDateForDB(exp.start_date),
+                    end_date: formatDateForDB(exp.end_date),
+                    is_current: exp.is_current || 'No',
+                    total_experience_years: exp.total_experience_years || null,
+                    remarks: exp.remarks || null,
+                    status: 'Active',
+                    created_at: currentDateTime,
+                    created_by: data.updated_by || 'admin'
+                };
+                
+                Object.keys(expData).forEach(key => {
+                    if (expData[key] === undefined) delete expData[key];
+                });
+                
+                await new Promise((resolve, reject) => {
+                    db.query("INSERT INTO staff_experience SET ?", expData, (err) => {
+                        if (err) reject(err);
+                        else resolve();
+                    });
+                });
+            }
+        }
+        
+        // ✅ UPDATE FAMILY
+        await new Promise((resolve, reject) => {
+            db.query(
+                "DELETE FROM staff_family WHERE employee_id = ? AND school_id = ?",
+                [employee_id, school_id],
+                (err) => {
+                    if (err) reject(err);
+                    else resolve();
+                }
+            );
+        });
+        
+        if (data.family) {
+            let familyArray = [];
+            if (Array.isArray(data.family)) {
+                familyArray = data.family;
+            } else if (typeof data.family === 'object' && data.family !== null) {
+                familyArray = [data.family];
+            }
+            
+            for (const member of familyArray) {
+                if (!member.member_name) continue;
+                
+                const familyData = {
+                    employee_id: employee_id,
+                    school_id: school_id,
+                    member_name: member.member_name || '',
+                    relation: member.relation || null,
+                    dob: formatDateForDB(member.dob),
+                    occupation: member.occupation || null,
+                    mobile: member.mobile || null,
+                    status: 'Active',
+                    created_at: currentDateTime,
+                    created_by: data.updated_by || 'admin'
+                };
+                
+                Object.keys(familyData).forEach(key => {
+                    if (familyData[key] === undefined) delete familyData[key];
+                });
+                
+                await new Promise((resolve, reject) => {
+                    db.query("INSERT INTO staff_family SET ?", familyData, (err) => {
+                        if (err) reject(err);
+                        else resolve();
+                    });
+                });
+            }
+        }
+        
+        // ✅ UPDATE EMERGENCY CONTACT
+        await new Promise((resolve, reject) => {
+            db.query(
+                "DELETE FROM staff_emergency_contact WHERE employee_id = ? AND school_id = ?",
+                [employee_id, school_id],
+                (err) => {
+                    if (err) reject(err);
+                    else resolve();
+                }
+            );
+        });
+        
+        if (data.emergency_contacts) {
+            let emergencyArray = [];
+            if (Array.isArray(data.emergency_contacts)) {
+                emergencyArray = data.emergency_contacts;
+            } else if (typeof data.emergency_contacts === 'object' && data.emergency_contacts !== null) {
+                emergencyArray = [data.emergency_contacts];
+            }
+            
+            for (const contact of emergencyArray) {
+                if (!contact.contact_name || !contact.mobile) continue;
+                
+                const emergencyData = {
+                    employee_id: employee_id,
+                    school_id: school_id,
+                    contact_name: contact.contact_name || '',
+                    relation: contact.relation || null,
+                    mobile: contact.mobile || '',
+                    alternate_mobile: contact.alternate_mobile || null,
+                    email: contact.email || null,
+                    address: contact.address || null,
+                    status: 'Active',
+                    created_at: currentDateTime,
+                    created_by: data.updated_by || 'admin'
+                };
+                
+                Object.keys(emergencyData).forEach(key => {
+                    if (emergencyData[key] === undefined) delete emergencyData[key];
+                });
+                
+                await new Promise((resolve, reject) => {
+                    db.query("INSERT INTO staff_emergency_contact SET ?", emergencyData, (err) => {
+                        if (err) reject(err);
+                        else resolve();
+                    });
+                });
+            }
+        }
+        
+        // ✅ UPDATE EDUCATION
+        await new Promise((resolve, reject) => {
+            db.query(
+                "DELETE FROM staff_education WHERE employee_id = ? AND school_id = ?",
+                [employee_id, school_id],
+                (err) => {
+                    if (err) reject(err);
+                    else resolve();
+                }
+            );
+        });
+        
+        if (data.education) {
+            let educationArray = [];
+            if (Array.isArray(data.education)) {
+                educationArray = data.education;
+            } else if (typeof data.education === 'object' && data.education !== null) {
+                educationArray = [data.education];
+            }
+            
+            for (const edu of educationArray) {
+                if (!edu.degree && !edu.institution) continue;
+                
+                const eduData = {
+                    employee_id: employee_id,
+                    school_id: school_id,
+                    degree: edu.degree || '',
+                    degree_id: edu.degree_id || null,
+                    institution: edu.institution || null,
+                    year_of_passing: edu.year_of_passing || null,
+                    percentage: edu.percentage || null,
+                    grade: edu.grade || null,
+                    status: 'Active',
+                    created_at: currentDateTime,
+                    created_by: data.updated_by || 'admin'
+                };
+                
+                Object.keys(eduData).forEach(key => {
+                    if (eduData[key] === undefined) delete eduData[key];
+                });
+                
+                await new Promise((resolve, reject) => {
+                    db.query("INSERT INTO staff_education SET ?", eduData, (err) => {
+                        if (err) reject(err);
+                        else resolve();
+                    });
+                });
+            }
+        }
+        
+        // ✅ HANDLE DOCUMENT UPLOADS
+        const documentFiles = req.files?.filter(f => f.fieldname !== 'profile_photo') || [];
+        for (let i = 0; i < documentFiles.length; i++) {
+            const file = documentFiles[i];
+            
+            let document_type_id = 'SDT001';
+            for (const key in req.body) {
+                if (key.startsWith('document_type_id_') && req.body[key]) {
+                    document_type_id = req.body[key];
+                    break;
+                }
+            }
+            
+            const staffDir = path.join(__dirname, 'app', 'uploads', 'staff', school_id, employee_id, 'documents');
+            if (!fs.existsSync(staffDir)) {
+                fs.mkdirSync(staffDir, { recursive: true });
+            }
+            
+            const ext = path.extname(file.originalname);
+            const timestamp = Date.now();
+            const filename = `doc_${timestamp}_${file.originalname}`;
+            const targetPath = path.join(staffDir, filename);
+            
+            if (file.path && fs.existsSync(file.path)) {
+                fs.renameSync(file.path, targetPath);
+            }
+            
+            // ✅ FIXED: REMOVED /app/
+            const docUrl = `uploads/staff/${school_id}/${employee_id}/documents/${filename}`;
+            
+            await new Promise((resolve, reject) => {
+                db.query(
+                    `INSERT INTO staff_document 
+                    (employee_id, document_type_id, document_name_url, created_at, created_by, school_id) 
+                    VALUES (?, ?, ?, ?, ?, ?)`,
+                    [employee_id, document_type_id, docUrl, currentDateTime, data.updated_by || 'admin', school_id],
+                    (err) => {
+                        if (err) reject(err);
+                        else resolve();
+                    }
+                );
+            });
+        }
+        
+        // ✅ INSERT STAFF LOG
+        const logData = {
+            school_id: school_id,
+            employee_id: employee_id,
+            registration_id: existingStaff.registration_id,
+            first_name: data.first_name,
+            last_name: data.last_name || '',
+            gender: data.gender || null,
+            dob: formatDateForDB(data.dob),
+            blood_group: data.blood_group || null,
+            mobile: data.mobile,
+            email: data.email,
+            password: data.password || existingStaff.password,
+            department_id: data.department_id || null,
+            designation_id: data.designation_id || null,
+            joining_date: formatDateForDB(data.joining_date),
+            role_id: data.role_id || null,
+            subject_id: data.subject_id || null,
+            access_permission: data.access_permission || null,
+            basic_salary: data.basic_salary || 0,
+            profile_photo: photoPath,
+            status: data.status || 'Active',
+            created_at: existingStaff.created_at,
+            updated_at: currentDateTime,
+            created_by: existingStaff.created_by,
+            updated_by: data.updated_by || 'admin',
+            action: 'UPDATE'
+        };
+        
+        Object.keys(logData).forEach(key => {
+            if (logData[key] === undefined) delete logData[key];
+        });
+        
+        await new Promise((resolve, reject) => {
+            db.query("INSERT INTO staff_log SET ?", logData, (err) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        });
+        
+        console.log('✅ Staff updated successfully');
+        res.json({ 
+            success: true, 
+            message: 'Staff updated successfully',
+            data: {
+                id: staffId,
+                employee_id: employee_id,
+                profile_photo: photoPath
+            }
+        });
+        
+    } catch (error) {
+        console.error('🔴 Error in PUT:', error);
+        console.error('🔴 Stack:', error.stack);
+        res.status(500).json({ 
+            success: false, 
+            error: error.message,
+            stack: error.stack
+        });
+    }
+});
+// =============================================
+// DELETE STAFF - SCHOOL WISE
+// =============================================
+// =============================================
+// DELETE STAFF - SCHOOL WISE
+// =============================================
+app.delete('/erp/staff/:id', async (req, res) => {
+    const staffId = req.params.id;
+    const { school_id } = req.query;
+    
+    console.log('🗑️ Deleting staff ID:', staffId, 'School:', school_id);
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+    
+    try {
+        // Get staff details
+        const getSql = "SELECT * FROM staff WHERE id = ? AND school_id = ?";
+        const staff = await new Promise((resolve, reject) => {
+            db.query(getSql, [staffId, school_id], (err, result) => {
+                if (err) reject(err);
+                else resolve(result[0]);
+            });
+        });
+        
+        if (!staff) {
+            return res.status(404).json({
+                success: false,
+                message: 'Staff not found'
+            });
+        }
+        
+        const currentDateTime = getCurrentDateTime();
+        const employee_id = staff.employee_id;
+        
+        // Log before delete
+        const logData = {
+            ...staff,
+            action: 'DELETE',
+            created_at: currentDateTime,
+            created_by: 'admin'
+        };
+        delete logData.id;
+        
+        await new Promise((resolve, reject) => {
+            db.query("INSERT INTO staff_log SET ?", logData, (err) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        });
+        
+        // Delete all related data
+        const tables = [
+            'staff_address', 
+            'staff_experience', 
+            'staff_family', 
+            'staff_emergency_contact', 
+            'staff_education', 
+            'staff_document'
+        ];
+        
+        for (const table of tables) {
+            await new Promise((resolve, reject) => {
+                db.query(
+                    `DELETE FROM ${table} WHERE employee_id = ? AND school_id = ?`,
+                    [employee_id, school_id],
+                    (err) => {
+                        if (err) reject(err);
+                        else resolve();
+                    }
+                );
+            });
+        }
+        
+        // Delete staff folder
+        const staffFolder = path.join(__dirname, 'app', 'uploads', 'staff', school_id, employee_id);
+        if (fs.existsSync(staffFolder)) {
+            fs.rmSync(staffFolder, { recursive: true, force: true });
+            console.log('🗑️ Staff folder deleted:', staffFolder);
+        }
+        
+        // Delete staff
+        await new Promise((resolve, reject) => {
+            db.query(
+                "DELETE FROM staff WHERE id = ? AND school_id = ?",
+                [staffId, school_id],
+                (err) => {
+                    if (err) reject(err);
+                    else resolve();
+                }
+            );
+        });
+        
+        console.log('✅ Staff deleted successfully:', staffId);
+        res.json({ success: true, message: 'Staff deleted successfully' });
+        
+    } catch (error) {
+        console.error('❌ Error deleting staff:', error);
+        res.status(500).json({ 
+            success: false, 
+            error: error.message 
+        });
+    }
+});
+
+console.log('✅ Staff APIs with Normalized Tables loaded');
+
+
+// =============================================
+// MASTER DEGREE API - SCHOOL WISE
+// =============================================
+
+// Generate Degree ID
+const generateDegreeId = async (db, school_id) => {
+  return new Promise((resolve, reject) => {
+    const sql = `
+      SELECT degree_id FROM master_degree 
+      WHERE school_id = ? 
+      ORDER BY id DESC LIMIT 1
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+      if (err) return reject(err);
+      let newId = 'DEG0001';
+      if (result.length > 0 && result[0].degree_id) {
+        const match = result[0].degree_id.match(/\d+/);
+        if (match) newId = `DEG${(parseInt(match[0]) + 1).toString().padStart(4, '0')}`;
+      }
+      resolve(newId);
+    });
+  });
+};
+
+// =============================================
+// GET ALL DEGREES - GLOBAL (No school_id filter)
+// =============================================
+app.get('/erp/degrees', (req, res) => {
+  // ✅ REMOVE school_id filter - Global data
+  const sql = `
+    SELECT * FROM master_degree 
+    WHERE status = 'Active'
+    ORDER BY degree_name ASC
+  `;
+  
+  db.query(sql, (err, result) => {
+    if (err) {
+      console.error('Error fetching degrees:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    res.json({ success: true, data: result });
+  });
+});
+// =============================================
+// 2. GET SINGLE DEGREE
+// =============================================
+app.get('/erp/degrees/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = "SELECT * FROM master_degree WHERE id = ? AND school_id = ?";
+  
+  db.query(sql, [id, school_id], (err, result) => {
+    if (err) {
+      console.error('Error fetching degree:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Degree not found'
+      });
+    }
+    res.json({ success: true, data: result[0] });
+  });
+});
+
+// =============================================
+// CREATE DEGREE - GLOBAL (No school_id)
+// =============================================
+app.post('/erp/degrees', async (req, res) => {
+  const {
+    degree_name,
+    status,
+    created_by
+  } = req.body;
+  
+  if (!degree_name || !degree_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Degree name is required'
+    });
+  }
+  
+  try {
+    // ✅ Generate degree_id without school_id
+    const degree_id = await generateGlobalDegreeId(db);
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      INSERT INTO master_degree 
+      (degree_id, degree_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?)
+    `;
+    
+    db.query(sql, [
+      degree_id,
+      degree_name.trim(),
+      status || 'Active',
+      currentDateTime,
+      created_by || 'admin'
+    ], (err, result) => {
+      if (err) {
+        console.error('Insert error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Degree added successfully',
+        data: {
+          id: result.insertId,
+          degree_id: degree_id,
+          degree_name: degree_name
+        }
+      });
+    });
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message 
+    });
+  }
+});
+
+// ✅ Generate Global Degree ID (No school_id)
+const generateGlobalDegreeId = async (db) => {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT degree_id FROM master_degree ORDER BY id DESC LIMIT 1";
+    
+    db.query(sql, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      
+      let nextNumber = 1;
+      if (result && result.length > 0 && result[0].degree_id) {
+        const lastId = result[0].degree_id;
+        const match = lastId.match(/^DEG(\d+)$/);
+        if (match) {
+          nextNumber = parseInt(match[1]) + 1;
+        }
+      }
+      
+      const paddedNumber = nextNumber.toString().padStart(4, '0');
+      resolve(`DEG${paddedNumber}`);
+    });
+  });
+};
+
+// =============================================
+// 4. UPDATE DEGREE - SCHOOL WISE
+// =============================================
+app.put('/erp/degrees/:id', (req, res) => {
+  const { id } = req.params;
+  const {
+    school_id,
+    degree_name,
+    status,
+    updated_by
+  } = req.body;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!degree_name || !degree_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Degree name is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE master_degree 
+    SET 
+      degree_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ? AND school_id = ?
+  `;
+  
+  db.query(sql, [
+    degree_name.trim(),
+    status || 'Active',
+    updated_by || 'admin',
+    currentDateTime,
+    id,
+    school_id
+  ], (err, result) => {
+    if (err) {
+      console.error('Update error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Degree not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      message: 'Degree updated successfully'
+    });
+  });
+});
+
+// =============================================
+// 5. DELETE DEGREE - SCHOOL WISE
+// =============================================
+app.delete('/erp/degrees/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // Check if degree is used in staff_education
+  const checkSql = "SELECT COUNT(*) as count FROM staff_education WHERE degree_id = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
+    if (err) {
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    if (checkResult[0].count > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete: This degree is used by ${checkResult[0].count} staff member(s)`
+      });
+    }
+    
+    const deleteSql = "DELETE FROM master_degree WHERE id = ? AND school_id = ?";
+    db.query(deleteSql, [id, school_id], (err, result) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Degree not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Degree deleted successfully'
+      });
+    });
+  });
+});
+
+// =============================================
+// 6. GET DEGREES SUMMARY
+// =============================================
+app.get('/erp/degrees-summary', (req, res) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      COUNT(*) as total_degrees,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_degrees,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_degrees
+    FROM master_degree
+    WHERE school_id = ?
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('Error fetching degree summary:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { total_degrees: 0, active_degrees: 0, inactive_degrees: 0 }
+    });
+  });
+});
+
+console.log('✅ Degree Master APIs loaded successfully');
+
 
 // =========================
 // STUDENT REGISTRATION API (With IDs for route, transport_type, hostel, previous_class)
 // =========================
 // POST - Create new student (Complete data - Separated for both tables)
 // POST - Create new student (Save to BOTH tables)
-app.post('/students', upload.single('avatar'), async function (req, res) {
+app.post('/erp/students', upload.single('avatar'), async function (req, res) {
   const data = req.body;
   const avatarFile = req.file;
   
@@ -731,247 +2674,443 @@ app.post('/students', upload.single('avatar'), async function (req, res) {
   }
 });
 
-// GET all students with complete data (for list and edit both)
-app.get('/students', function (req, res) {
-  const sql = `
-    SELECT 
-      sr.*,
-      sd.class_id,
-      sd.section_id,
-      sd.session_id,
-      sd.class_roll_number,
-      sd.student_image_url,
-      cm.class_name,
-      sm.section_name,
-      g.gender as gender_name,
-      bg.bloodgroup_name as blood_group_name 
-    FROM student_registration sr
-    LEFT JOIN student_details sd ON sr.student_id = sd.student_id
-    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
-    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
-    LEFT JOIN master_genders g ON sr.gender_id = g.gender_id
-    LEFT JOIN master_blood_groups bg ON sr.bloodgroup_id = bg.bloodgroup_id
-    ORDER BY sr.id DESC
-  `;
-  
-  db.query(sql, function (err, result) {
-    if (err) {
-      console.error('Error fetching students:', err);
-      return res.status(500).json({ success: false, message: 'Error fetching students', error: err });
-    }
-    res.json({ success: true, data: result });
-  });
-});
 
-// DELETE - Delete student from both tables
-
-// =========================
-// =========================
-// COMPLETE STUDENT REGISTRATION WITH DOCUMENTS
-// =========================
-app.post('/students-with-documents', upload.any(), async function (req, res) {
-  const data = JSON.parse(req.body.student_data);
-  const files = req.files;
-  const currentDateTime = getCurrentDateTime();
-  
-  try {
-    // Generate IDs
-    const student_id = await generateStudentId(db);
-    const registration_id = await generateRegistrationId(db);
-    const admission_no = await generateAdmissionNo(db);
+// =============================================
+// GET STUDENTS - WITH NEW FIELDS
+// =============================================
+app.get('/erp/students', (req, res) => {
+    const { school_id } = req.query;
     
-    // Create student folder
-    const studentFolder = path.join(__dirname, 'uploads', 'students', student_id);
-    if (!fs.existsSync(studentFolder)) {
-      fs.mkdirSync(studentFolder, { recursive: true });
-    }
-    
-    // Process profile image
-    let imagePath = null;
-    let profileImageFile = files ? files.find(f => f.fieldname === 'avatar') : null;
-    
-    if (profileImageFile) {
-      const ext = path.extname(profileImageFile.originalname);
-      const profileImageName = `profile_${student_id}${ext}`;
-      const targetPath = path.join(studentFolder, profileImageName);
-      
-      if (profileImageFile.path && fs.existsSync(profileImageFile.path)) {
-        fs.renameSync(profileImageFile.path, targetPath);
-        imagePath = `/uploads/students/${student_id}/${profileImageName}`;
-      }
-    }
-    
-    // ========== INSERT INTO student_registration ==========
-    const registrationData = {
-      school_id: data.school_id || 1,
-      registration_id: registration_id,
-      student_id: student_id,
-      student_name: data.student_name,
-      email: data.email || null,
-      religion_id: data.religion_id || null,
-      category_id: data.category_id || null,
-      gender_id: data.gender_id || '',
-      bloodgroup_id: data.blood_group_id || '',
-      dob: data.dob || null,
-      mobile_number: data.mobile_number,
-      parent_mobile_number: data.parent_mobile_number || '',
-      city: data.city || '',
-      pincode: data.pincode || '',
-      address: data.address || '',
-      permanent_address: data.permanent_address || '',
-      adhar_number: data.adhar_number || '',
-      father_name: data.father_name,
-      mother_name: data.mother_name || '',
-      guardian_name: data.guardian_name || '',
-      guardian_phone: data.guardian_phone || '',
-      admission_No: admission_no,
-      joining_date: data.joining_date || new Date().toISOString().split('T')[0],
-      previous_class_id: data.previous_class_id || '',
-      previous_year_id: data.previous_year_id || '',
-      status: data.status || 'Active',
-      created_by: data.created_by || '1',
-      created_at: currentDateTime,
-      studimg_url: imagePath
-    };
-    
-    Object.keys(registrationData).forEach(key => {
-      if (registrationData[key] === undefined) delete registrationData[key];
-    });
-    
-    await new Promise((resolve, reject) => {
-      db.query("INSERT INTO student_registration SET ?", registrationData, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // ========== INSERT INTO student_details ==========
-    const feeDetailsJSON = data.fee_details || null;
-    const detailsData = {
-      school_id: data.school_id || 1,
-      student_id: student_id,
-      class_id: data.class_id || null,
-      section_id: data.section_id || '',
-      session_id: data.session_id || '',
-      class_roll_number: data.class_roll_number || '',
-      student_image_url: imagePath,
-      hostel_required: data.hostel_required === 'Yes' ? 'Yes' : 'No',
-      transport_required: data.transport_required === 'Yes' ? 'Yes' : 'No',
-      transport_type_id: data.transport_type_id || '',
-      route_id: data.route_id || '',
-      bus_no: data.bus_no || '',
-      hostel_id: data.hostel_id || '',
-      fee_plan_id: data.fee_plan_id || null,
-      course_id: data.course_id || null,
-      passing_year_id: data.passing_year_id || null,
-      grade_id: data.grade_id || null,
-      fee_details: typeof feeDetailsJSON === 'string' ? feeDetailsJSON : JSON.stringify(feeDetailsJSON),
-      status: data.status || 'Active',
-      created_at: currentDateTime,
-      created_by: data.created_by || '1'
-    };
-    
-    Object.keys(detailsData).forEach(key => {
-      if (detailsData[key] === undefined) delete detailsData[key];
-    });
-    
-    await new Promise((resolve, reject) => {
-      db.query("INSERT INTO student_details SET ?", detailsData, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // ========== INSERT DOCUMENTS ==========
-    const documentFiles = files ? files.filter(f => f.fieldname !== 'avatar') : [];
-    
-    if (documentFiles.length > 0) {
-      console.log(`Saving ${documentFiles.length} documents for student ${student_id}`);
-      
-      for (let i = 0; i < documentFiles.length; i++) {
-        const file = documentFiles[i];
-        
-        // Get document_type_id from request body
-        let document_type_id = 'DT0011';
-        for (const key in req.body) {
-          if (key.startsWith('document_type_id_') && req.body[key]) {
-            document_type_id = req.body[key];
-            break;
-          }
-        }
-        
-        // Get document_type_name
-        let document_type_name = file.originalname;
-        for (const key in req.body) {
-          if (key.startsWith('document_type_name_') && req.body[key]) {
-            document_type_name = req.body[key];
-            break;
-          }
-        }
-        
-        // Generate document ID and filename
-        const document_id = await generateMasterId(db, 'student_documents', 'DOC', 'document_id');
-        const ext = path.extname(file.originalname);
-        const timestamp = Date.now();
-        const documentFileName = `doc_${student_id}_${timestamp}${ext}`;
-        const targetPath = path.join(studentFolder, documentFileName);
-        
-        if (file.path && fs.existsSync(file.path)) {
-          fs.renameSync(file.path, targetPath);
-          console.log(`Document saved: ${documentFileName}`);
-        }
-        
-        const documentUrl = `/uploads/students/${student_id}/${documentFileName}`;
-        
-        const docData = {
-          document_id: document_id,
-          student_id: student_id,
-          document_type_id: document_type_id,
-          document_name_url: documentUrl,
-          status: 'Active',
-          created_at: currentDateTime,
-          created_by: data.created_by || '1'
-        };
-        
-        await new Promise((resolve, reject) => {
-          db.query("INSERT INTO student_documents SET ?", docData, (err, result) => {
-            if (err) {
-              console.error('Document insert error:', err);
-              reject(err);
-            } else {
-              console.log(`Document inserted with ID: ${result.insertId}`);
-              resolve(result);
-            }
-          });
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
         });
-      }
     }
     
-    res.json({
-      success: true,
-      message: 'Student registered successfully',
-      data: {
-        student_id: student_id,
-        registration_id: registration_id,
-        admission_no: admission_no,
-        profile_image: imagePath
-      }
-    });
+    console.log('📊 Fetching students for school:', school_id);
     
-  } catch (error) {
-    console.error('Error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Registration failed',
-      error: error.message
+    // ✅ Added sr.weight, sr.hight, sr.pen_no, spd.guardian_adhar
+    const sql = `
+        SELECT 
+            sr.id,
+            sr.school_id,
+            sr.registration_id,
+            sr.student_id,
+            sr.student_name,
+            sr.email,
+            sr.gender_id,
+            sr.bloodgroup_id,
+            sr.dob,
+            sr.mobile_number,
+            sr.city,
+            sr.pincode,
+            sr.address,
+            sr.permanent_address,
+            sr.adhar_number,
+            sr.admission_date,
+            sr.passing_year,
+            sr.school_name,
+            sr.admission_No,
+            sr.joining_date,
+            sr.previous_class_id,
+            sr.previous_year_id,
+            sr.status,
+            sr.created_at,
+            sr.updated_at,
+            sr.created_by,
+            sr.studimg_url,
+            sr.updated_by,
+            sr.religion_id,
+            sr.category_id,
+            -- ✅ NEW FIELDS
+            sr.weight,
+            sr.hight,
+            sr.pen_no,
+            sd.class_id,
+            sd.section_id,
+            sd.session_id,
+            sd.class_roll_number,
+            sd.student_image_url,
+            sd.transport_required,      
+            sd.transport_type_id,      
+            sd.distance_range,          
+            sd.route_id,
+            sd.bus_no,
+            sd.hostel_required,
+            sd.hostel_id,
+            sd.hostel_room_no,
+            cm.class_name,
+            sm.section_name,
+            g.gender as gender_name,
+            bg.bloodgroup_name as blood_group_name,
+            py.previous_year_name,
+            spd.father_name,
+            spd.mother_name,
+            spd.parent_mobile_number,
+            spd.guardian_name,
+            spd.guardian_phone,
+            spd.emergency_number,
+            -- ✅ NEW FIELD
+            spd.guardian_adhar,
+            tt.transport_type as transport_type_name,
+            tr.route_name as route_name
+        FROM student_registration sr
+        LEFT JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+        LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
+        LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+        LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+        LEFT JOIN master_genders g ON sr.gender_id = g.gender_id
+        LEFT JOIN master_blood_groups bg ON sr.bloodgroup_id = bg.bloodgroup_id
+        LEFT JOIN master_previous_years py ON sr.previous_year_id = py.previous_year_id
+        LEFT JOIN master_transport_type tt ON sd.transport_type_id = tt.transport_type_id
+        LEFT JOIN master_transport_route tr ON sd.route_id = tr.route_id
+        WHERE sr.school_id = ?
+        ORDER BY sr.id DESC
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('Error fetching students:', err);
+            return res.status(500).json({ 
+                success: false, 
+                message: 'Error fetching students', 
+                error: err.message 
+            });
+        }
+        console.log(`✅ Found ${result.length} students for school:`, school_id);
+        res.json({ success: true, data: result });
     });
-  }
 });
+
+// =============================================
+// =============================================
+// CREATE STUDENT - COMPLETE FIXED (NO SYNTAX ERROR)
+// =============================================
+app.post('/erp/students-with-documents', upload.any(), async (req, res) => {
+    console.log('=========================================');
+    console.log('📝 STUDENT REGISTRATION REQUEST RECEIVED');
+    console.log('=========================================');
+
+    try {
+        let data = {};
+        if (req.body.student_data) {
+            try {
+                data = JSON.parse(req.body.student_data);
+            } catch (e) {
+                data = req.body;
+            }
+        } else {
+            data = req.body;
+        }
+
+        const files = req.files || [];
+        const currentDateTime = getCurrentDateTime();
+        const school_id = data.school_id || 'SCH00001';
+        
+        console.log('📝 School ID:', school_id);
+
+        const student_id = await generateStudentId(db, school_id);
+        const registration_id = await generateRegistrationId(db, school_id);
+        const admission_no = await generateAdmissionNo(db, school_id);
+
+        console.log('📝 Generated IDs:', { student_id, registration_id, admission_no });
+
+        const studentFolder = path.join(__dirname, 'app', 'uploads', 'students', school_id, student_id);
+        if (!fs.existsSync(studentFolder)) {
+            fs.mkdirSync(studentFolder, { recursive: true });
+        }
+
+        let imagePath = null;
+        const profileImageFile = files.find(f => f.fieldname === 'avatar');
+
+        if (profileImageFile) {
+            try {
+                const ext = path.extname(profileImageFile.originalname);
+                const profileImageName = `profile_${student_id}${ext}`;
+                const targetPath = path.join(studentFolder, profileImageName);
+
+                if (profileImageFile.path && fs.existsSync(profileImageFile.path)) {
+                    fs.renameSync(profileImageFile.path, targetPath);
+                    // ✅ ✅ ✅ FIX: REMOVED /app/ 
+                    imagePath = `uploads/students/${school_id}/${student_id}/${profileImageName}`;
+                    console.log('✅ Profile image saved:', imagePath);
+                }
+            } catch (err) {
+                console.error('❌ Profile image error:', err);
+            }
+        }
+
+        const registrationData = {
+            school_id: school_id,
+            registration_id: registration_id,
+            student_id: student_id,
+            student_name: data.student_name || data.name || '',
+            email: data.email || null,
+            gender_id: data.gender_id || '',
+            bloodgroup_id: data.blood_group_id || '',
+            dob: data.dob || null,
+            mobile_number: data.mobile_number || data.phone || '',
+            city: data.city || '',
+            pincode: data.pincode || '',
+            address: data.current_address || data.address || '',
+            permanent_address: data.permanent_address || '',
+            adhar_number: data.adhar_number || '',
+            admission_date: data.joining_date || new Date().toISOString().split('T')[0],
+            passing_year: data.passing_year || '',
+            school_name: data.college_name || data.school_name || '',
+            admission_No: admission_no,
+            joining_date: data.joining_date || new Date().toISOString().split('T')[0],
+            previous_class_id: data.previous_class_id || '',
+            previous_year_id: data.previous_year_id || '',
+            status: data.status || 'Active',
+            created_by: data.created_by || 'admin',
+            created_at: currentDateTime,
+            studimg_url: imagePath,
+            religion_id: data.religion_id || '',
+            category_id: data.category_id || '',
+            weight: data.weight || '',
+            hight: data.hight || '',
+            pen_no: data.pen_no || ''
+        };
+
+        for (const key in registrationData) {
+            if (registrationData[key] === undefined) {
+                delete registrationData[key];
+            }
+        }
+
+        const regResult = await new Promise((resolve, reject) => {
+            db.query("INSERT INTO student_registration SET ?", registrationData, (err, result) => {
+                if (err) {
+                    console.error('❌ Registration insert error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ Student registration inserted');
+                    resolve(result);
+                }
+            });
+        });
+
+        const detailsData = {
+            school_id: school_id,
+            student_id: student_id,
+            class_id: data.class_id || null,
+            hostel_required: data.hostel_required === 'Yes' ? 'Yes' : 'No',
+            transport_required: data.transport_required === 'Yes' ? 'Yes' : 'No',
+            route_id: data.route_id || '',
+            transport_type_id: data.transport_type_id || '',
+            distance_range: data.distance_range || '',
+            bus_no: data.bus_no || '',
+            hostel_id: data.hostel_id || '',
+            hostel_room_no: data.hostel_room_no || '',
+            class_roll_number: data.class_roll_number || '',
+            section_id: data.section_id || '',
+            session_id: data.session_id || '',
+            student_image_url: imagePath,
+            state_id: data.state_id || null,
+            district_id: data.district_id || null,
+            fee_details: data.fee_details || null,
+            course_id: data.course_id || null,
+            fee_plan_id: data.fee_plan_id || null,
+            passing_year_id: data.passing_year_id || null,
+            grade_id: data.grade_id || null,
+            status: data.status || 'Active',
+            created_at: currentDateTime,
+            created_by: data.created_by || 'admin'
+        };
+
+        for (const key in detailsData) {
+            if (detailsData[key] === undefined) {
+                delete detailsData[key];
+            }
+        }
+
+        await new Promise((resolve, reject) => {
+            db.query("INSERT INTO student_details SET ?", detailsData, (err, result) => {
+                if (err) {
+                    console.error('❌ Details insert error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ Student details inserted');
+                    resolve(result);
+                }
+            });
+        });
+
+        const parentDetailsData = {
+            school_id: school_id,
+            student_id: student_id,
+            parent_mobile_number: data.parent_mobile_number || data.parent_phone || '',
+            father_name: data.father_name || '',
+            mother_name: data.mother_name || '',
+            guardian_name: data.guardian_name || '',
+            guardian_phone: data.guardian_phone || '',
+            mother_qualification: data.mother_qualification || '',
+            mother_occupation: data.mother_occupation || '',
+            father_qualification: data.father_qualification || '',
+            father_occupation: data.father_occupation || '',
+            guardian_qualification: data.guardian_qualification || '',
+            guardian_occupation: data.guardian_occupation || '',
+            guardian_relation: data.guardian_relation || '',
+            emergency_number: data.emergency_number || '',
+            father_income: data.father_income || '',
+            mother_income: data.mother_income || '',
+            father_adhar_card: data.father_adhar_card || '',
+            mother_adhar_card: data.mother_adhar_card || '',
+            mother_email_id: data.mother_email_id || '',
+            father_email_id: data.father_email_id || '', 
+            guardian_adhar: data.guardian_adhar || '',
+            status: 'Active',
+            created_at: currentDateTime,
+            created_by: data.created_by || 'admin'
+        };
+
+        for (const key in parentDetailsData) {
+            if (parentDetailsData[key] === undefined) {
+                delete parentDetailsData[key];
+            }
+        }
+
+        await new Promise((resolve, reject) => {
+            db.query("INSERT INTO student_parent_details SET ?", parentDetailsData, (err, result) => {
+                if (err) {
+                    console.error('❌ Parent details insert error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ Parent details inserted');
+                    resolve(result);
+                }
+            });
+        });
+
+        const addressData = {
+            school_id: school_id,
+            student_id: student_id,
+            p_state: data.permanent_state_id || data.state_id || null,
+            p_district: data.permanent_district_id || data.district_id || null,
+            p_city: data.permanent_city || data.city || '',
+            p_pincode: data.permanent_pincode || data.pincode || '',
+            country: data.permanent_country || data.country || 'India',
+            status: 'Active',
+            created_at: currentDateTime,
+            created_by: data.created_by || 'admin'
+        };
+
+        for (const key in addressData) {
+            if (addressData[key] === undefined) {
+                delete addressData[key];
+            }
+        }
+
+        await new Promise((resolve, reject) => {
+            db.query("INSERT INTO student_address SET ?", addressData, (err, result) => {
+                if (err) {
+                    console.error('❌ Address insert error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ Address inserted');
+                    resolve(result);
+                }
+            });
+        });
+
+        const documentFiles = files.filter(f => f.fieldname !== 'avatar');
+        console.log('📎 Documents to upload:', documentFiles.length);
+
+        if (documentFiles.length > 0) {
+            for (let i = 0; i < documentFiles.length; i++) {
+                const file = documentFiles[i];
+                console.log(`📎 Processing document ${i+1}:`, file.originalname);
+
+                try {
+                    let document_type_id = 'DT0011';
+                    let document_type_name = 'Document';
+                    
+                    const docTypeKey = `document_type_id_${i}`;
+                    if (req.body[docTypeKey]) {
+                        document_type_id = req.body[docTypeKey];
+                    }
+                    
+                    const docNameKey = `document_type_name_${i}`;
+                    if (req.body[docNameKey]) {
+                        document_type_name = req.body[docNameKey];
+                    }
+
+                    const document_id = `DOC${Date.now()}${i}`;
+                    const ext = path.extname(file.originalname);
+                    const timestamp = Date.now();
+                    const documentFileName = `doc_${student_id}_${timestamp}${ext}`;
+                    const targetPath = path.join(studentFolder, documentFileName);
+
+                    if (file.path && fs.existsSync(file.path)) {
+                        fs.renameSync(file.path, targetPath);
+                    }
+
+                    // ✅ ✅ ✅ FIX: REMOVED /app/
+                    const documentUrl = `uploads/students/${school_id}/${student_id}/${documentFileName}`;
+
+                    const docData = {
+                        document_id: document_id,
+                        student_id: student_id,
+                        school_id: school_id,
+                        document_type_id: document_type_id,
+                        document_type_name: document_type_name,
+                        document_name_url: documentUrl,
+                        status: 'Active',
+                        created_at: currentDateTime,
+                        created_by: data.created_by || 'admin'
+                    };
+
+                    await new Promise((resolve, reject) => {
+                        db.query("INSERT INTO student_documents SET ?", docData, (err, result) => {
+                            if (err) {
+                                console.error(`❌ Document ${i+1} insert error:`, err);
+                                reject(err);
+                            } else {
+                                console.log(`✅ Document ${i+1} inserted`);
+                                resolve(result);
+                            }
+                        });
+                    });
+
+                } catch (docError) {
+                    console.error(`❌ Document ${i+1} error:`, docError);
+                }
+            }
+        }
+
+        console.log('✅ Registration complete!');
+
+        res.json({
+            success: true,
+            message: 'Student registered successfully',
+            data: {
+                id: regResult.insertId,
+                student_id: student_id,
+                registration_id: registration_id,
+                admission_no: admission_no,
+                school_id: school_id,
+                profile_image: imagePath
+            }
+        });
+
+    } catch (error) {
+        console.error('❌ Error:', error);
+        console.error('❌ Stack:', error.stack);
+        res.status(500).json({
+            success: false,
+            message: error.message || 'Registration failed',
+            error: error.stack
+        });
+    }
+});
+
 // DOCUMENT TYPE MASTER API
 // =========================
 
 // GET all document types
-app.get('/document-types', function (req, res) {
+app.get('/erp/document-types', function (req, res) {
   const sql = "SELECT * FROM document_type_master ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -989,7 +3128,7 @@ app.get('/document-types', function (req, res) {
 });
 
 // GET single document type by ID
-app.get('/document-types/:id', function (req, res) {
+app.get('/erp/document-types/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM document_type_master WHERE id = ?";
   
@@ -1008,7 +3147,7 @@ app.get('/document-types/:id', function (req, res) {
 });
 
 // POST - Create new document type with unique ID
-app.post('/document-types', async function (req, res) {
+app.post('/erp/document-types', async function (req, res) {
   const {
     school_id,
     document_type_name,
@@ -1061,7 +3200,7 @@ app.post('/document-types', async function (req, res) {
 });
 
 // PUT - Update document type
-app.put('/document-types/:id', function (req, res) {
+app.put('/erp/document-types/:id', function (req, res) {
   const id = req.params.id;
   const {
     document_type_name,
@@ -1102,7 +3241,7 @@ app.put('/document-types/:id', function (req, res) {
 });
 
 // DELETE - Delete document type
-app.delete('/document-types/:id', function (req, res) {
+app.delete('/erp/document-types/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this document type is used anywhere
@@ -1143,342 +3282,562 @@ app.delete('/document-types/:id', function (req, res) {
   });
 });
 
-
-// GET STUDENT COMPLETE DETAILS WITH JOINS
-// =========================
-app.get('/student-complete-details/:student_id', async function (req, res) {
-  const student_id = req.params.student_id;
-  
-  try {
-    const sql = `
-      SELECT 
-        sr.*,
-        sr.email,
-        sr.religion_id,
-        sr.category_id,
-        sd.fee_plan_id,
-        sd.course_id,
-        sd.passing_year_id,
-        sd.grade_id,
-        sd.class_id,
-        sd.section_id,
-        sd.session_id,
-        sd.class_roll_number,
-        sd.hostel_required,
-        sd.transport_required,
-        sd.hostel_id,
-        sd.hostel_room_no,
-        sd.route_id,
-        sd.transport_type_id,
-        sd.bus_no,
-        sd.fee_details,
-        sd.student_image_url,
-        sd.state_id,
-        sd.district_id,
-        cm.class_name,
-        sm.section_name,
-        sess.session_name,
-        g.gender as gender_name,
-        bg.bloodgroup_name,
-        r.religions as religion_name,
-        c.categories as category_name,
-        crs.courses_name as course_name,
-        gr.grade as grade_name,
-        py.paasing_year as passing_year,
-        pc.previous_class_name,
-        pyn.previous_year_name,
-        h.hostel_name,
-        tt.transport_type,
-        tr.route_name,
-        fp.fee_name as fee_plan_name,
-        st.state_name,
-        dist.district_name
-      FROM student_registration sr
-      LEFT JOIN student_details sd ON sr.student_id = sd.student_id
-      LEFT JOIN class_master cm ON sd.class_id = cm.class_id
-      LEFT JOIN section_master sm ON sd.section_id = sm.section_id
-      LEFT JOIN master_session sess ON sd.session_id = sess.session_id
-      LEFT JOIN master_genders g ON sr.gender_id = g.gender_id
-      LEFT JOIN master_blood_groups bg ON sr.bloodgroup_id = bg.bloodgroup_id
-      LEFT JOIN master_religions r ON sr.religion_id = r.religion_id
-      LEFT JOIN master_categories c ON sr.category_id = c.category_id
-      LEFT JOIN master_courses crs ON sd.course_id = crs.course_id
-      LEFT JOIN grade_master gr ON sd.grade_id = gr.grade_id
-      LEFT JOIN passing_year py ON sd.passing_year_id = py.passing_year_id
-      LEFT JOIN previous_class pc ON sr.previous_class_id = pc.previous_class_id
-      LEFT JOIN master_previous_years pyn ON sr.previous_year_id = pyn.previous_year_id
-      LEFT JOIN master_hostels h ON sd.hostel_id = h.hostel_id
-      LEFT JOIN master_transport_type tt ON sd.transport_type_id = tt.transport_type_id
-      LEFT JOIN master_transport_route tr ON sd.route_id = tr.route_id
-      LEFT JOIN master_fee_plans fp ON sd.fee_plan_id = fp.fee_plan_id
-      LEFT JOIN master_state st ON sd.state_id = st.state_id
-      LEFT JOIN master_district dist ON sd.district_id = dist.district_id
-      WHERE sr.student_id = ?
-    `;
+// =============================================
+// GET STUDENT COMPLETE DETAILS - FIXED WITH PROPER JOINS
+// =============================================
+app.get('/erp/student-complete-details/:student_id', async (req, res) => {
+    const student_id = req.params.student_id;
+    const { school_id } = req.query;
     
-    const result = await new Promise((resolve, reject) => {
-      db.query(sql, [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
     
-    const docSql = `SELECT * FROM student_documents WHERE student_id = ? ORDER BY id DESC`;
-    const documents = await new Promise((resolve, reject) => {
-      db.query(docSql, [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    res.json({
-      success: true,
-      data: result[0] || null,
-      documents: documents
-    });
-    
-  } catch (error) {
-    console.error('Error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error fetching student details',
-      error: error.message
-    });
-  }
+    try {
+        // ✅ FIXED: Proper joins with all master tables
+        const sql = `
+            SELECT 
+                sr.*,
+                sd.*,
+                spd.*,
+                sa.p_state as permanent_state_id,     
+                sa.p_district as permanent_district_id, 
+                sa.p_city as permanent_city,            
+                sa.p_pincode as permanent_pincode,     
+                cm.class_name,
+                sm.section_name,
+                sess.session_name,
+                g.gender as gender_name,
+                bg.bloodgroup_name,
+                r.religions as religion_name,
+                c.categories as category_name,
+                py.previous_year_name,
+                pc.previous_class_name,
+                crs.courses_name as course_name,
+                fp.fee_name as fee_plan_name,
+                pya.paasing_year as passing_year_name,
+                gr.grade as grade_name,
+                tt.transport_type as transport_type_name,
+                tr.route_name as route_name,
+                h.hostel_name as hostel_name,
+                st.state_name,
+                dist.district_name,
+                -- ✅ FIX: Parent details with proper joins
+                mq_father.qualification_name as father_qualification_name,
+                mo_father.occupation_name as father_occupation_name,
+                mq_mother.qualification_name as mother_qualification_name,
+                mo_mother.occupation_name as mother_occupation_name,
+                mq_guardian.qualification_name as guardian_qualification_name,
+                mo_guardian.occupation_name as guardian_occupation_name,
+                grl.gardian_relatation_name as guardian_relation_name
+            FROM student_registration sr
+            LEFT JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+            LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
+            LEFT JOIN student_address sa ON sr.student_id = sa.student_id AND sr.school_id = sa.school_id
+            LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+            LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+            LEFT JOIN master_session sess ON sd.session_id = sess.session_id
+            LEFT JOIN master_genders g ON sr.gender_id = g.gender_id
+            LEFT JOIN master_blood_groups bg ON sr.bloodgroup_id = bg.bloodgroup_id
+            LEFT JOIN master_religions r ON sr.religion_id = r.religion_id
+            LEFT JOIN master_categories c ON sr.category_id = c.category_id
+            LEFT JOIN master_previous_years py ON sr.previous_year_id = py.previous_year_id
+            LEFT JOIN previous_class pc ON sr.previous_class_id = pc.previous_class_id
+            LEFT JOIN master_courses crs ON sd.course_id = crs.course_id
+            LEFT JOIN master_fee_plans fp ON sd.fee_plan_id = fp.fee_plan_id
+            LEFT JOIN passing_year pya ON sd.passing_year_id = pya.passing_year_id
+            LEFT JOIN grade_master gr ON sd.grade_id = gr.grade_id
+            LEFT JOIN master_transport_type tt ON sd.transport_type_id = tt.transport_type_id
+            LEFT JOIN master_transport_route tr ON sd.route_id = tr.route_id
+            LEFT JOIN master_hostels h ON sd.hostel_id = h.hostel_id
+            LEFT JOIN master_state st ON sd.state_id = st.state_id
+            LEFT JOIN master_district dist ON sd.district_id = dist.district_id
+            -- ✅ FIX: Parent qualification and occupation joins
+            LEFT JOIN master_qualification mq_father ON spd.father_qualification = mq_father.master_qualification_id
+            LEFT JOIN master_occupation mo_father ON spd.father_occupation = mo_father.master_occupation_id
+            LEFT JOIN master_qualification mq_mother ON spd.mother_qualification = mq_mother.master_qualification_id
+            LEFT JOIN master_occupation mo_mother ON spd.mother_occupation = mo_mother.master_occupation_id
+            LEFT JOIN master_qualification mq_guardian ON spd.guardian_qualification = mq_guardian.master_qualification_id
+            LEFT JOIN master_occupation mo_guardian ON spd.guardian_occupation = mo_guardian.master_occupation_id
+            LEFT JOIN master_gardian_relatation grl ON spd.guardian_relation = grl.master_gardian_relatation_id
+            WHERE sr.student_id = ? AND sr.school_id = ?
+        `;
+        
+        const result = await new Promise((resolve, reject) => {
+            db.query(sql, [student_id, school_id], (err, result) => {
+                if (err) {
+                    console.error('❌ Error fetching student:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+        
+        if (result.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Student not found for this school'
+            });
+        }
+        
+        // ✅ Get documents
+        const docSql = `
+            SELECT 
+                sd.*,
+                dt.document_type_name
+            FROM student_documents sd
+            LEFT JOIN document_type_master dt ON sd.document_type_id = dt.document_type_id
+            WHERE sd.student_id = ? AND sd.school_id = ? AND sd.status = 'Active'
+            ORDER BY sd.id DESC
+        `;
+        
+        const documents = await new Promise((resolve, reject) => {
+            db.query(docSql, [student_id, school_id], (err, result) => {
+                if (err) {
+                    console.error('❌ Error fetching documents:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+        
+        res.json({
+            success: true,
+            data: result[0],
+            documents: documents
+        });
+        
+    } catch (error) {
+        console.error('❌ Error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error fetching student details',
+            error: error.message
+        });
+    }
 });
 
 
-// =========================
-// UPDATE STUDENT COMPLETE DETAILS (PUT)
-// =========================
-app.put('/students/:student_id', upload.any(), async function (req, res) {
-  const student_id = req.params.student_id;
-  let data;
-  
-  console.log('PUT Request received for student:', student_id);
-  
-  if (req.body.student_data) {
-    data = JSON.parse(req.body.student_data);
-  } else {
-    data = req.body;
-  }
-  
-  const files = req.files;
-  const currentDateTime = getCurrentDateTime();
-  
-  try {
-    const checkSql = "SELECT * FROM student_registration WHERE student_id = ?";
-    const checkResult = await new Promise((resolve, reject) => {
-      db.query(checkSql, [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+// =============================================
+// UPDATE STUDENT - COMPLETE FIXED WITH DOCUMENTS
+// =============================================
+app.put('/erp/students/:student_id', upload.any(), async (req, res) => {
+    const student_id = req.params.student_id;
+    const { school_id } = req.query;
     
-    if (checkResult.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: 'Student not found'
-      });
-    }
+    console.log('🔵 ========================================');
+    console.log('🔵 UPDATE STUDENT REQUEST:');
+    console.log('🔵 student_id:', student_id);
+    console.log('🔵 school_id:', school_id);
+    console.log('🔵 files count:', req.files?.length || 0);
+    console.log('🔵 ========================================');
     
-    let imagePath = checkResult[0].studimg_url;
-    let profileImageFile = files ? files.find(f => f.fieldname === 'avatar') : null;
-    
-    if (profileImageFile) {
-      const studentFolder = path.join(__dirname, 'uploads', 'students', student_id);
-      if (!fs.existsSync(studentFolder)) {
-        fs.mkdirSync(studentFolder, { recursive: true });
-      }
-      const ext = path.extname(profileImageFile.originalname);
-      const profileImageName = `profile_${student_id}${ext}`;
-      const targetPath = path.join(studentFolder, profileImageName);
-      
-      if (profileImageFile.path && fs.existsSync(profileImageFile.path)) {
-        fs.renameSync(profileImageFile.path, targetPath);
-        imagePath = `/uploads/students/${student_id}/${profileImageName}`;
-        console.log('Profile image updated:', imagePath);
-      }
-    }
-    
-    // UPDATE student_registration
-    const registrationData = {
-      student_name: data.student_name,
-      email: data.email || null,
-      religion_id: data.religion_id || null,
-      category_id: data.category_id || null,
-      gender_id: data.gender_id || '',
-      bloodgroup_id: data.blood_group_id || '',
-      dob: data.dob || null,
-      mobile_number: data.mobile_number,
-      parent_mobile_number: data.parent_mobile_number || '',
-      city: data.city || '',
-      pincode: data.pincode || '',
-      address: data.address || '',
-      permanent_address: data.permanent_address || '',
-      adhar_number: data.adhar_number || '',
-      father_name: data.father_name,
-      mother_name: data.mother_name || '',
-      guardian_name: data.guardian_name || '',
-      guardian_phone: data.guardian_phone || '',
-      joining_date: data.joining_date || new Date().toISOString().split('T')[0],
-      previous_class_id: data.previous_class_id || '',
-      previous_year_id: data.previous_year_id || '',
-      status: data.status || 'Active',
-      updated_by: data.updated_by || 'admin',
-      updated_at: currentDateTime,
-      studimg_url: imagePath
-    };
-    
-    Object.keys(registrationData).forEach(key => {
-      if (registrationData[key] === undefined) delete registrationData[key];
-    });
-    
-    await new Promise((resolve, reject) => {
-      db.query("UPDATE student_registration SET ? WHERE student_id = ?", [registrationData, student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // UPDATE student_details - UPDATED WITH STATE AND DISTRICT
-    const feeDetailsJSON = data.fee_details || null;
-    const detailsData = {
-      class_id: data.class_id || null,
-      section_id: data.section_id || '',
-      session_id: data.session_id || '',
-      class_roll_number: data.class_roll_number || '',
-      student_image_url: imagePath,
-      hostel_required: data.hostel_required === 'Yes' ? 'Yes' : 'No',
-      transport_required: data.transport_required === 'Yes' ? 'Yes' : 'No',
-      transport_type_id: data.transport_type_id || '',
-      route_id: data.route_id || '',
-      bus_no: data.bus_no || '',
-      hostel_id: data.hostel_id || '',
-      fee_plan_id: data.fee_plan_id || null,
-      course_id: data.course_id || null,
-      passing_year_id: data.passing_year_id || null,
-      grade_id: data.grade_id || null,
-      fee_details: typeof feeDetailsJSON === 'string' ? feeDetailsJSON : JSON.stringify(feeDetailsJSON),
-      state_id: data.state_id || null,
-      district_id: data.district_id || null,
-      status: data.status || 'Active',
-      updated_by: data.updated_by || 'admin',
-      updated_at: currentDateTime
-    };
-    
-    Object.keys(detailsData).forEach(key => {
-      if (detailsData[key] === undefined) delete detailsData[key];
-    });
-    
-    const checkDetailsSql = "SELECT * FROM student_details WHERE student_id = ?";
-    const detailsExist = await new Promise((resolve, reject) => {
-      db.query(checkDetailsSql, [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result.length > 0);
-      });
-    });
-    
-    if (detailsExist) {
-      await new Promise((resolve, reject) => {
-        db.query("UPDATE student_details SET ? WHERE student_id = ?", [detailsData, student_id], (err, result) => {
-          if (err) reject(err);
-          else resolve(result);
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
         });
-      });
-      console.log('student_details updated successfully');
+    }
+    
+    // ✅ Parse data
+    let data;
+    if (req.body.student_data) {
+        try {
+            if (typeof req.body.student_data === 'string') {
+                data = JSON.parse(req.body.student_data);
+            } else {
+                data = req.body.student_data;
+            }
+        } catch (e) {
+            data = req.body;
+        }
     } else {
-      detailsData.student_id = student_id;
-      detailsData.created_at = currentDateTime;
-      detailsData.created_by = data.created_by || 'admin';
-      await new Promise((resolve, reject) => {
-        db.query("INSERT INTO student_details SET ?", [detailsData], (err, result) => {
-          if (err) reject(err);
-          else resolve(result);
-        });
-      });
-      console.log('student_details created successfully');
+        data = req.body;
     }
     
-    // Handle Documents
-    const documentFiles = files ? files.filter(f => f.fieldname !== 'avatar') : [];
+    const files = req.files || [];
+    const currentDateTime = getCurrentDateTime();
     
-    if (documentFiles.length > 0) {
-      console.log(`Processing ${documentFiles.length} new documents...`);
-      
-      for (let i = 0; i < documentFiles.length; i++) {
-        const file = documentFiles[i];
+    try {
+        // ✅ Check if student exists
+        const checkSql = "SELECT * FROM student_registration WHERE student_id = ? AND school_id = ?";
+        const checkResult = await new Promise((resolve, reject) => {
+            db.query(checkSql, [student_id, school_id], (err, result) => {
+                if (err) reject(err);
+                else resolve(result);
+            });
+        });
         
-        let document_type_id = 'DT0011';
-        for (const key in req.body) {
-          if (key.startsWith('document_type_id_') && req.body[key]) {
-            document_type_id = req.body[key];
-            break;
-          }
+        if (checkResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Student not found'
+            });
         }
         
-        const studentFolder = path.join(__dirname, 'uploads', 'students', student_id);
-        if (!fs.existsSync(studentFolder)) {
-          fs.mkdirSync(studentFolder, { recursive: true });
+        // ✅ Handle profile image
+        let imagePath = checkResult[0].studimg_url;
+        let profileImageFile = files.find(f => f.fieldname === 'avatar');
+        
+        if (profileImageFile) {
+            const studentFolder = path.join(__dirname, 'app', 'uploads', 'students', school_id, student_id);
+            if (!fs.existsSync(studentFolder)) {
+                fs.mkdirSync(studentFolder, { recursive: true });
+            }
+            
+            // Delete old image
+            if (imagePath) {
+                const oldPath = path.join(__dirname, imagePath);
+                if (fs.existsSync(oldPath)) {
+                    fs.unlinkSync(oldPath);
+                    console.log('🗑️ Old profile image deleted');
+                }
+            }
+            
+            const ext = path.extname(profileImageFile.originalname);
+            const profileImageName = `profile_${student_id}${ext}`;
+            const targetPath = path.join(studentFolder, profileImageName);
+            
+            if (profileImageFile.path && fs.existsSync(profileImageFile.path)) {
+                fs.renameSync(profileImageFile.path, targetPath);
+                imagePath = `uploads/students/${school_id}/${student_id}/${profileImageName}`;
+                console.log('✅ Profile image updated:', imagePath);
+            }
         }
         
-        const docNumber = await getNextDocumentNumber(db, student_id);
-        const ext = path.extname(file.originalname);
-        const documentFileName = `doc_${student_id}_${docNumber}${ext}`;
-        const targetPath = path.join(studentFolder, documentFileName);
-        
-        if (file.path && fs.existsSync(file.path)) {
-          fs.renameSync(file.path, targetPath);
-          console.log(`Document saved: ${documentFileName}`);
-        }
-        
-        const documentUrl = `/uploads/students/${student_id}/${documentFileName}`;
-        const document_id = await generateMasterId(db, 'student_documents', 'DOC', 'document_id');
-        
-        const docData = {
-          document_id: document_id,
-          student_id: student_id,
-          document_type_id: document_type_id,
-          document_name_url: documentUrl,
-          status: 'Active',
-          created_at: currentDateTime,
-          created_by: data.created_by || 'admin'
+        // ✅ UPDATE student_registration
+        const registrationData = {
+            student_name: data.student_name || data.name || '',
+            email: data.email || null,
+            gender_id: data.gender_id || '',
+            bloodgroup_id: data.blood_group_id || '',
+            dob: data.dob || null,
+            mobile_number: data.mobile_number || data.phone || '',
+            city: data.city || '',
+            pincode: data.pincode || '',
+            address: data.address || data.current_address || '',
+            permanent_address: data.permanent_address || '',
+            adhar_number: data.adhar_number || '',
+            admission_date: data.joining_date || new Date().toISOString().split('T')[0],
+            passing_year: data.passing_year || '',
+            school_name: data.college_name || data.school_name || '',
+            joining_date: data.joining_date || new Date().toISOString().split('T')[0],
+            previous_class_id: data.previous_class_id || '',
+            previous_year_id: data.previous_year_id || '',
+            status: data.status || 'Active',
+            updated_by: data.updated_by || 'admin',
+            updated_at: currentDateTime,
+            studimg_url: imagePath,
+            religion_id: data.religion_id || '',
+            category_id: data.category_id || '',
+            weight: data.weight || '',
+            hight: data.hight || '',
+            pen_no: data.pen_no || ''
         };
         
-        await new Promise((resolve, reject) => {
-          db.query("INSERT INTO student_documents SET ?", docData, (err, result) => {
-            if (err) {
-              console.error('Document insert error:', err);
-              reject(err);
-            } else {
-              console.log(`Document inserted with ID: ${result.insertId}`);
-              resolve(result);
-            }
-          });
+        Object.keys(registrationData).forEach(key => {
+            if (registrationData[key] === undefined) delete registrationData[key];
         });
-      }
+        
+        await new Promise((resolve, reject) => {
+            db.query("UPDATE student_registration SET ? WHERE student_id = ? AND school_id = ?", 
+                [registrationData, student_id, school_id], 
+                (err, result) => {
+                    if (err) {
+                        console.error('❌ Registration update error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Student registration updated');
+                        resolve(result);
+                    }
+                });
+        });
+        
+        // ✅ UPDATE student_details
+        const detailsData = {
+            class_id: data.class_id || null,
+            hostel_required: data.hostel_required === 'Yes' ? 'Yes' : 'No',
+            transport_required: data.transport_required === 'Yes' ? 'Yes' : 'No',
+            route_id: data.route_id || '',
+            transport_type_id: data.transport_type_id || '',
+            distance_range: data.distance_range || '',
+            bus_no: data.bus_no || '',
+            hostel_id: data.hostel_id || '',
+            hostel_room_no: data.hostel_room_no || '',
+            class_roll_number: data.class_roll_number || '',
+            section_id: data.section_id || '',
+            session_id: data.session_id || '',
+            student_image_url: imagePath,
+            state_id: data.state_id || null,
+            district_id: data.district_id || null,
+            fee_details: data.fee_details || null,
+            course_id: data.course_id || null,
+            fee_plan_id: data.fee_plan_id || null,
+            passing_year_id: data.passing_year_id || null,
+            grade_id: data.grade_id || null,
+            status: data.status || 'Active',
+            updated_by: data.updated_by || 'admin',
+            updated_at: currentDateTime
+        };
+        
+        Object.keys(detailsData).forEach(key => {
+            if (detailsData[key] === undefined) delete detailsData[key];
+        });
+        
+        await new Promise((resolve, reject) => {
+            db.query("UPDATE student_details SET ? WHERE student_id = ? AND school_id = ?", 
+                [detailsData, student_id, school_id], 
+                (err, result) => {
+                    if (err) {
+                        console.error('❌ Details update error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Student details updated');
+                        resolve(result);
+                    }
+                });
+        });
+        
+        // ✅ UPDATE student_parent_details
+        const parentDetailsData = {
+            parent_mobile_number: data.parent_mobile_number || data.parent_phone || '',
+            father_name: data.father_name || '',
+            mother_name: data.mother_name || '',
+            guardian_name: data.guardian_name || '',
+            guardian_phone: data.guardian_phone || '',
+            mother_qualification: data.mother_qualification || '',
+            mother_occupation: data.mother_occupation || '',
+            father_qualification: data.father_qualification || '',
+            father_occupation: data.father_occupation || '',
+            guardian_qualification: data.guardian_qualification || '',
+            guardian_occupation: data.guardian_occupation || '',
+            guardian_relation: data.guardian_relation || '',
+            emergency_number: data.emergency_number || '',
+            father_income: data.father_income || '',
+            mother_income: data.mother_income || '',
+            father_adhar_card: data.father_adhar_card || '',
+            mother_adhar_card: data.mother_adhar_card || '',
+            mother_email_id: data.mother_email_id || '',
+            father_email_id: data.father_email_id || '',
+            guardian_adhar: data.guardian_adhar || '',
+            updated_at: currentDateTime,
+            updated_by: data.updated_by || 'admin'
+        };
+        
+        Object.keys(parentDetailsData).forEach(key => {
+            if (parentDetailsData[key] === undefined) delete parentDetailsData[key];
+        });
+        
+        await new Promise((resolve, reject) => {
+            db.query("UPDATE student_parent_details SET ? WHERE student_id = ? AND school_id = ?", 
+                [parentDetailsData, student_id, school_id], 
+                (err, result) => {
+                    if (err) {
+                        console.error('❌ Parent details update error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Parent details updated');
+                        resolve(result);
+                    }
+                });
+        });
+        
+        // ✅ UPDATE student_address
+        const addressData = {
+            p_state: data.permanent_state_id || data.state_id || null,
+            p_district: data.permanent_district_id || data.district_id || null,
+            p_city: data.permanent_city || data.city || '',
+            p_pincode: data.permanent_pincode || data.pincode || '',
+            country: data.permanent_country || data.country || 'India',
+            updated_at: currentDateTime,
+            updated_by: data.updated_by || 'admin'
+        };
+        
+        Object.keys(addressData).forEach(key => {
+            if (addressData[key] === undefined) delete addressData[key];
+        });
+        
+        await new Promise((resolve, reject) => {
+            db.query("UPDATE student_address SET ? WHERE student_id = ? AND school_id = ?", 
+                [addressData, student_id, school_id], 
+                (err, result) => {
+                    if (err) {
+                        console.error('❌ Address update error:', err);
+                        reject(err);
+                    } else {
+                        console.log('✅ Address updated');
+                        resolve(result);
+                    }
+                });
+        });
+        
+        // ✅ ✅ ✅ CRITICAL FIX: HANDLE DOCUMENTS PROPERLY
+        console.log('📎 ========================================');
+        console.log('📎 DOCUMENTS HANDLING STARTED');
+        console.log('📎 ========================================');
+        
+        // Step 1: Get existing document IDs from request
+        let existingDocIds = [];
+        if (req.body.existing_document_ids) {
+            try {
+                if (typeof req.body.existing_document_ids === 'string') {
+                    existingDocIds = JSON.parse(req.body.existing_document_ids);
+                } else if (Array.isArray(req.body.existing_document_ids)) {
+                    existingDocIds = req.body.existing_document_ids;
+                }
+                console.log('📎 Existing document IDs to keep:', existingDocIds);
+            } catch (e) {
+                console.error('Error parsing existing_document_ids:', e);
+            }
+        }
+        
+        // Step 2: Get new document files
+        const documentFiles = files.filter(f => f.fieldname && f.fieldname.startsWith('document_'));
+        console.log('📎 New files to upload:', documentFiles.length);
+        
+        // Step 3: Delete documents that are NOT in existing list
+        if (existingDocIds.length > 0) {
+            // ✅ Keep existing documents, delete only those not in list
+            const placeholders = existingDocIds.map(() => '?').join(',');
+            const deleteSql = `DELETE FROM student_documents WHERE student_id = ? AND school_id = ? AND id NOT IN (${placeholders})`;
+            const deleteParams = [student_id, school_id, ...existingDocIds];
+            
+            await new Promise((resolve, reject) => {
+                db.query(deleteSql, deleteParams, (err, result) => {
+                    if (err) {
+                        console.error('❌ Delete error:', err);
+                        reject(err);
+                    } else {
+                        console.log(`✅ Deleted ${result.affectedRows} old documents (not in existing list)`);
+                        resolve(result);
+                    }
+                });
+            });
+        } else {
+            // ✅ If no existing documents, delete ALL (clean slate)
+            await new Promise((resolve, reject) => {
+                db.query("DELETE FROM student_documents WHERE student_id = ? AND school_id = ?", 
+                    [student_id, school_id], 
+                    (err, result) => {
+                        if (err) {
+                            console.error('❌ Delete error:', err);
+                            reject(err);
+                        } else {
+                            console.log(`✅ Deleted ${result.affectedRows} old documents (clean slate)`);
+                            resolve(result);
+                        }
+                    });
+            });
+        }
+        
+        // Step 4: Insert new documents
+        if (documentFiles.length > 0) {
+            const studentFolder = path.join(__dirname, 'app', 'uploads', 'students', school_id, student_id);
+            if (!fs.existsSync(studentFolder)) {
+                fs.mkdirSync(studentFolder, { recursive: true });
+            }
+            
+            for (let i = 0; i < documentFiles.length; i++) {
+                const file = documentFiles[i];
+                console.log(`📎 Uploading document ${i+1}:`, file.originalname);
+                
+                try {
+                    // Get document type from form data
+                    let document_type_id = 'DT0011';
+                    let document_type_name = 'Document';
+                    
+                    const docTypeKey = `document_type_id_${i}`;
+                    if (req.body[docTypeKey]) {
+                        document_type_id = req.body[docTypeKey];
+                    }
+                    
+                    const docNameKey = `document_type_name_${i}`;
+                    if (req.body[docNameKey]) {
+                        document_type_name = req.body[docNameKey];
+                    }
+                    
+                    const document_id = `DOC${Date.now()}${i}`;
+                    const ext = path.extname(file.originalname);
+                    const timestamp = Date.now();
+                    const documentFileName = `doc_${student_id}_${timestamp}${ext}`;
+                    const targetPath = path.join(studentFolder, documentFileName);
+                    
+                    if (file.path && fs.existsSync(file.path)) {
+                        fs.renameSync(file.path, targetPath);
+                        console.log(`✅ Document ${i+1} saved to:`, targetPath);
+                    }
+                    
+                    // ✅ ✅ ✅ FIX: SIRF "uploads/" se start - "app/" nahi
+                    const documentUrl = `uploads/students/${school_id}/${student_id}/${documentFileName}`;
+                    
+                    const docData = {
+                        document_id: document_id,
+                        student_id: student_id,
+                        school_id: school_id,
+                        document_type_id: document_type_id,
+                        document_type_name: document_type_name,
+                        document_name_url: documentUrl,
+                        status: 'Active',
+                        created_at: currentDateTime,
+                        created_by: data.created_by || 'admin'
+                    };
+                    
+                    await new Promise((resolve, reject) => {
+                        db.query("INSERT INTO student_documents SET ?", docData, (err, result) => {
+                            if (err) {
+                                console.error(`❌ Document ${i+1} insert error:`, err);
+                                reject(err);
+                            } else {
+                                console.log(`✅ Document ${i+1} inserted:`, documentUrl);
+                                resolve(result);
+                            }
+                        });
+                    });
+                    
+                } catch (docError) {
+                    console.error(`❌ Document ${i+1} error:`, docError);
+                }
+            }
+        } else {
+            console.log('⚠️ No new documents to upload');
+        }
+        
+        console.log('📎 ========================================');
+        console.log('📎 DOCUMENTS HANDLING COMPLETED');
+        console.log('📎 ========================================');
+        
+        console.log('✅ Student updated successfully!');
+        
+        res.json({
+            success: true,
+            message: 'Student updated successfully',
+            data: { 
+                student_id: student_id,
+                school_id: school_id,
+                updated_at: currentDateTime,
+                documents_kept: existingDocIds.length,
+                documents_uploaded: documentFiles.length
+            }
+        });
+        
+    } catch (error) {
+        console.error('❌ Error updating student:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Update failed',
+            error: error.message
+        });
     }
-    
-    res.json({
-      success: true,
-      message: 'Student updated successfully',
-      data: { student_id: student_id }
-    });
-    
-  } catch (error) {
-    console.error('Error updating student:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Update failed',
-      error: error.message
-    });
-  }
 });
-
 // =============================================
 // GET DISTRICTS BY STATE ID
 // =============================================
-app.get('/districts-by-state/:state_id', (req, res) => {
+app.get('/erp/districts-by-state/:state_id', (req, res) => {
   const { state_id } = req.params;
   
   const sql = "SELECT * FROM master_district WHERE state_id = ? ORDER BY district_name ASC";
@@ -1501,75 +3860,103 @@ app.get('/districts-by-state/:state_id', (req, res) => {
 // =========================
 // DELETE STUDENT (DELETE)
 // =========================
-app.delete('/students/:student_id', async function (req, res) {
-  const student_id = req.params.student_id;
-  
-  try {
-    // Check if student exists
-    const checkSql = "SELECT * FROM student_registration WHERE student_id = ?";
-    const checkResult = await new Promise((resolve, reject) => {
-      db.query(checkSql, [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+// =============================================
+// DELETE STUDENT - WITH SCHOOL ID
+// =============================================
+app.delete('/erp/students/:student_id', async (req, res) => {
+    const student_id = req.params.student_id;
+    const { school_id } = req.query;
     
-    if (checkResult.length === 0) {
-      return res.status(404).json({
-        success: false,
-        message: 'Student not found'
-      });
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
     
-    // Delete student folder and files
-    const studentFolder = path.join(__dirname, 'uploads', 'students', student_id);
-    if (fs.existsSync(studentFolder)) {
-      fs.rmSync(studentFolder, { recursive: true, force: true });
-      console.log('Deleted folder:', studentFolder);
+    try {
+        // ✅ Check if student exists and belongs to this school
+        const checkSql = "SELECT * FROM student_registration WHERE student_id = ? AND school_id = ?";
+        const checkResult = await new Promise((resolve, reject) => {
+            db.query(checkSql, [student_id, school_id], (err, result) => {
+                if (err) reject(err);
+                else resolve(result);
+            });
+        });
+        
+        if (checkResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Student not found or does not belong to this school'
+            });
+        }
+        
+        // Delete student folder
+        const studentFolder = path.join(__dirname, 'app', 'uploads', 'students', school_id, student_id);
+        if (fs.existsSync(studentFolder)) {
+            fs.rmSync(studentFolder, { recursive: true, force: true });
+        }
+        
+        // Delete documents
+        await new Promise((resolve, reject) => {
+            db.query("DELETE FROM student_documents WHERE student_id = ? AND school_id = ?", 
+                [student_id, school_id], 
+                (err, result) => {
+                    if (err) reject(err);
+                    else resolve(result);
+                });
+        });
+        
+        // Delete parent details
+        await new Promise((resolve, reject) => {
+            db.query("DELETE FROM student_parent_details WHERE student_id = ? AND school_id = ?", 
+                [student_id, school_id], 
+                (err, result) => {
+                    if (err) reject(err);
+                    else resolve(result);
+                });
+        });
+        
+        // Delete details
+        await new Promise((resolve, reject) => {
+            db.query("DELETE FROM student_details WHERE student_id = ? AND school_id = ?", 
+                [student_id, school_id], 
+                (err, result) => {
+                    if (err) reject(err);
+                    else resolve(result);
+                });
+        });
+        
+        // Delete registration
+        await new Promise((resolve, reject) => {
+            db.query("DELETE FROM student_registration WHERE student_id = ? AND school_id = ?", 
+                [student_id, school_id], 
+                (err, result) => {
+                    if (err) reject(err);
+                    else resolve(result);
+                });
+        });
+        
+        res.json({
+            success: true,
+            message: 'Student deleted successfully'
+        });
+        
+    } catch (error) {
+        console.error('Error deleting student:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Delete failed',
+            error: error.message
+        });
     }
-    
-    // Delete from student_documents
-    await new Promise((resolve, reject) => {
-      db.query("DELETE FROM student_documents WHERE student_id = ?", [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // Delete from student_details
-    await new Promise((resolve, reject) => {
-      db.query("DELETE FROM student_details WHERE student_id = ?", [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // Delete from student_registration
-    await new Promise((resolve, reject) => {
-      db.query("DELETE FROM student_registration WHERE student_id = ?", [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    res.json({
-      success: true,
-      message: 'Student deleted successfully'
-    });
-    
-  } catch (error) {
-    console.error('Error deleting student:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Delete failed',
-      error: error.message
-    });
-  }
 });
+
+console.log('✅ Student Registration APIs with School-wise IDs loaded');
 
 
 // DELETE student document
-app.delete('/student-documents/:doc_id', async function (req, res) {
+app.delete('/erp/student-documents/:doc_id', async function (req, res) {
   const doc_id = req.params.doc_id;
   
   try {
@@ -1603,73 +3990,169 @@ app.delete('/student-documents/:doc_id', async function (req, res) {
   }
 });
 
-// =========================
-// GET STUDENTS FOR PROMOTION
-// =========================
-app.get('/promotion/students', async function (req, res) {
-  const { class_id, section_id } = req.query;
-  
-  let sql = `
-    SELECT 
-      sr.student_id,
-      sr.student_name,
-      sr.father_name,
-      sr.mother_name,
-      sr.admission_No,
-      sd.class_id,
-      sd.section_id,
-      sd.session_id,
-      sd.class_roll_number,
-      sd.course_id,
-      sd.passing_year_id,
-      sd.grade_id,
-      sd.fee_plan_id,
-      cm.class_name,
-      sm.section_name,
-      sess.session_name,
-      crs.courses_name,
-      gr.grade as grade_name,
-      py.paasing_year as passing_year,
-      fp.fee_name as fee_plan_name
-    FROM student_registration sr
-    LEFT JOIN student_details sd ON sr.student_id = sd.student_id
-    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
-    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
-    LEFT JOIN master_session sess ON sd.session_id = sess.session_id
-    LEFT JOIN master_courses crs ON sd.course_id = crs.course_id
-    LEFT JOIN grade_master gr ON sd.grade_id = gr.grade_id
-    LEFT JOIN passing_year py ON sd.passing_year_id = py.passing_year_id
-    LEFT JOIN master_fee_plans fp ON sd.fee_plan_id = fp.fee_plan_id
-    WHERE sr.status = 'Active'
-  `;
-  
-  const params = [];
-  if (class_id) {
-    sql += ` AND sd.class_id = ?`;
-    params.push(class_id);
-  }
-  if (section_id) {
-    sql += ` AND sd.section_id = ?`;
-    params.push(section_id);
-  }
-  
-  sql += ` ORDER BY sr.student_name`;
-  
-  db.query(sql, params, function(err, result) {
-    if (err) {
-      console.error('Error fetching promotion students:', err);
-      return res.status(500).json({ success: false, message: 'Error fetching students', error: err });
+// =============================================
+// GET STUDENTS FOR PROMOTION - COMPLETE FIXED
+// =============================================
+app.get('/erp/promotion/students', function (req, res) {
+    const { class_id, section_id, session_id, school_id } = req.query;
+    
+    console.log('📊 Promotion Students Request:', { class_id, section_id, session_id, school_id });
+    
+    // ✅ CRITICAL: School ID is required
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
-    res.json({ success: true, data: result });
-  });
+    
+    // ✅ SIMPLE SQL - WITHOUT COMPLEX JOINS
+    let sql = `
+        SELECT 
+            sr.student_id,
+            sr.student_name,
+            sr.admission_No,
+            sr.school_id,
+            sr.previous_year_id,
+            sr.status as student_status,
+            spd.father_name,
+            spd.mother_name,
+            spd.parent_mobile_number,
+            sd.class_id,
+            sd.section_id,
+            sd.session_id,
+            sd.class_roll_number,
+            sd.course_id,
+            sd.passing_year_id,
+            sd.grade_id,
+            sd.fee_plan_id,
+            sd.hostel_required,
+            sd.hostel_id,
+            sd.hostel_room_no,
+            sd.transport_required,
+            sd.transport_type_id,
+            sd.route_id,
+            sd.bus_no,
+            sd.status as details_status,
+            cm.class_name,
+            sm.section_name,
+            sess.session_name,
+            crs.courses_name,
+            gr.grade as grade_name,
+            py.paasing_year as passing_year,
+            fp.fee_name as fee_plan_name,
+            h.hostel_name,
+            tt.transport_type,
+            tr.route_name
+        FROM student_registration sr
+        LEFT JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+        LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
+        LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+        LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+        LEFT JOIN master_session sess ON sd.session_id = sess.session_id
+        LEFT JOIN master_courses crs ON sd.course_id = crs.course_id
+        LEFT JOIN grade_master gr ON sd.grade_id = gr.grade_id
+        LEFT JOIN passing_year py ON sd.passing_year_id = py.passing_year_id
+        LEFT JOIN master_fee_plans fp ON sd.fee_plan_id = fp.fee_plan_id
+        LEFT JOIN master_hostels h ON sd.hostel_id = h.hostel_id
+        LEFT JOIN master_transport_type tt ON sd.transport_type_id = tt.transport_type_id
+        LEFT JOIN master_transport_route tr ON sd.route_id = tr.route_id
+        WHERE sr.school_id = ? 
+          AND sr.status = 'Active'
+          AND sd.school_id = ? 
+          AND sd.status = 'Active'
+    `;
+    
+    const params = [school_id, school_id];
+    
+    // ✅ Filter by Class (optional)
+    if (class_id && class_id !== '') {
+        sql += ` AND sd.class_id = ?`;
+        params.push(class_id);
+    }
+    
+    // ✅ Filter by Section (optional)
+    if (section_id && section_id !== '') {
+        sql += ` AND sd.section_id = ?`;
+        params.push(section_id);
+    }
+    
+    // ✅ Filter by Session (optional)
+    if (session_id && session_id !== '') {
+        sql += ` AND sd.session_id = ?`;
+        params.push(session_id);
+    }
+    
+    sql += ` ORDER BY sd.class_roll_number ASC, sr.student_name ASC`;
+    
+    console.log('📝 SQL:', sql);
+    console.log('📝 Params:', params);
+    
+    db.query(sql, params, function(err, result) {
+        if (err) {
+            console.error('❌ Error:', err);
+            return res.status(500).json({ 
+                success: false, 
+                message: 'Error fetching students', 
+                error: err.message 
+            });
+        }
+        
+        console.log(`✅ Found ${result.length} students for school ${school_id}`);
+        
+        // ✅ Format data for frontend
+        const formattedData = result.map(row => ({
+            student_id: row.student_id || '',
+            student_name: row.student_name || '',
+            admission_No: row.admission_No || '',
+            school_id: row.school_id || school_id,
+            previous_year_id: row.previous_year_id || '',
+            student_status: row.student_status || 'Active',
+            father_name: row.father_name || '',
+            mother_name: row.mother_name || '',
+            parent_mobile_number: row.parent_mobile_number || '',
+            class_id: row.class_id || '',
+            section_id: row.section_id || '',
+            session_id: row.session_id || '',
+            class_roll_number: row.class_roll_number || '',
+            course_id: row.course_id || '',
+            passing_year_id: row.passing_year_id || '',
+            grade_id: row.grade_id || '',
+            fee_plan_id: row.fee_plan_id || '',
+            hostel_required: row.hostel_required || 'No',
+            hostel_id: row.hostel_id || '',
+            hostel_room_no: row.hostel_room_no || '',
+            transport_required: row.transport_required || 'No',
+            transport_type_id: row.transport_type_id || '',
+            route_id: row.route_id || '',
+            bus_no: row.bus_no || '',
+            details_status: row.details_status || 'Active',
+            // Names from joins
+            class_name: row.class_name || '',
+            section_name: row.section_name || '',
+            session_name: row.session_name || '',
+            courses_name: row.courses_name || '',
+            grade_name: row.grade_name || '',
+            passing_year: row.passing_year || '',
+            fee_plan_name: row.fee_plan_name || '',
+            hostel_name: row.hostel_name || '',
+            transport_type: row.transport_type || '',
+            route_name: row.route_name || ''
+        }));
+        
+        res.json({ 
+            success: true, 
+            data: formattedData,
+            count: formattedData.length,
+            school_id: school_id
+        });
+    });
 });
 
-// =========================
-// PROMOTE STUDENTS
-// =========================
+
 // PROMOTE STUDENTS (UPDATE student_details AND LOG)
 // =========================
-app.post('/promotion/promote', async function (req, res) {
+app.post('/erp/promotion/promote', async function (req, res) {
   const { promoted_students, promotion_note, created_by } = req.body;
   const currentDateTime = getCurrentDateTime();
   const creator = created_by || 'admin';
@@ -1786,7 +4269,7 @@ app.post('/promotion/promote', async function (req, res) {
 // =============================================
 // Add these to your server.js file
 
-app.get('/get-next-roll-number', (req, res) => {
+app.get('/erp/get-next-roll-number', (req, res) => {
   const { class_id, section_id, session_id } = req.query;
   
   const sql = `
@@ -1817,7 +4300,7 @@ app.get('/get-next-roll-number', (req, res) => {
 // =============================================
 // CHECK IF ROLL NUMBER EXISTS
 // =============================================
-app.get('/check-roll-number-exists', (req, res) => {
+app.get('/erp/check-roll-number-exists', (req, res) => {
   const { class_id, section_id, session_id, roll_number } = req.query;
   
   const sql = `
@@ -1837,7 +4320,7 @@ app.get('/check-roll-number-exists', (req, res) => {
 // =============================================
 // VALIDATE PROMOTION ROLL NUMBERS
 // =============================================
-app.post('/validate-promotion-roll-numbers', (req, res) => {
+app.post('/erp/validate-promotion-roll-numbers', (req, res) => {
   const { promotions } = req.body;
   
   if (!promotions || !Array.isArray(promotions)) {
@@ -1869,7 +4352,9 @@ app.post('/validate-promotion-roll-numbers', (req, res) => {
 // =============================================
 // GET PROMOTION HISTORY WITH PROPER JOINS
 // =============================================
-app.get('/promotion-history-data', (req, res) => {
+
+// server.js - promotion-history-data endpoint mein session name bhi fetch karo
+app.get('/erp/promotion-history-data', (req, res) => {
   const sql = `
     SELECT 
       l.id,
@@ -1884,9 +4369,23 @@ app.get('/promotion-history-data', (req, res) => {
       l.new_roll_number,
       l.promotion_note,
       l.created_at,
-      sr.student_name
+      l.school_id,
+      sr.student_name,
+      cm.class_name as from_class_name,
+      sm.section_name as from_section_name,
+      pcm.class_name as to_class_name,
+      psm.section_name as to_section_name,
+      -- ✅ SESSION NAME - JOIN WITH master_session
+      ses.session_name as session_name,
+      new_ses.session_name as new_session_name
     FROM student_details_log l
     LEFT JOIN student_registration sr ON l.student_id = sr.student_id
+    LEFT JOIN class_master cm ON l.class_id = cm.class_id
+    LEFT JOIN section_master sm ON l.section_id = sm.section_id
+    LEFT JOIN class_master pcm ON l.promote_to_class_id = pcm.class_id
+    LEFT JOIN section_master psm ON l.promote_to_section_id = psm.section_id
+    LEFT JOIN master_session ses ON l.session_id = ses.session_id
+    LEFT JOIN master_session new_ses ON l.new_session_id = new_ses.session_id
     WHERE l.promotion_note IS NOT NULL
     ORDER BY l.created_at DESC
   `;
@@ -1901,13 +4400,12 @@ app.get('/promotion-history-data', (req, res) => {
   });
 });
 
-
 // =========================
 // MASTER DATA APIS (All with Unique ID generation)
 // =========================
 
 // 1. GENDERS MASTER
-app.get('/genders', function (req, res) {
+app.get('/erp/genders', function (req, res) {
   const sql = "SELECT * FROM master_genders ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
@@ -1915,7 +4413,7 @@ app.get('/genders', function (req, res) {
   });
 });
 
-app.post('/genders', async function (req, res) {
+app.post('/erp/genders', async function (req, res) {
   const { school_id, gender, status, created_by } = req.body;
   try {
     const gender_id = await generateMasterId(db, 'master_genders', 'GEN', 'gender_id');
@@ -1930,7 +4428,7 @@ app.post('/genders', async function (req, res) {
   }
 });
 
-app.put('/genders/:id', function (req, res) {
+app.put('/erp/genders/:id', function (req, res) {
   const id = req.params.id;
   const { gender, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -1941,7 +4439,7 @@ app.put('/genders/:id', function (req, res) {
   });
 });
 
-app.delete('/genders/:id', function (req, res) {
+app.delete('/erp/genders/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_genders WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -1951,7 +4449,7 @@ app.delete('/genders/:id', function (req, res) {
 });
 
 // 2. BLOOD GROUPS MASTER
-app.get('/blood-groups', function (req, res) {
+app.get('/erp/blood-groups', function (req, res) {
   const sql = "SELECT * FROM master_blood_groups ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching blood groups', error: err });
@@ -1959,7 +4457,7 @@ app.get('/blood-groups', function (req, res) {
   });
 });
 
-app.post('/blood-groups', async function (req, res) {
+app.post('/erp/blood-groups', async function (req, res) {
   const { school_id, bloodgroup_name, status, created_by } = req.body;
   try {
     const bloodgroup_id = await generateMasterId(db, 'master_blood_groups', 'BG', 'bloodgroup_id');
@@ -1974,7 +4472,7 @@ app.post('/blood-groups', async function (req, res) {
   }
 });
 
-app.put('/blood-groups/:id', function (req, res) {
+app.put('/erp/blood-groups/:id', function (req, res) {
   const id = req.params.id;
   const { bloodgroup_name, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -1985,7 +4483,7 @@ app.put('/blood-groups/:id', function (req, res) {
   });
 });
 
-app.delete('/blood-groups/:id', function (req, res) {
+app.delete('/erp/blood-groups/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_blood_groups WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -1995,15 +4493,15 @@ app.delete('/blood-groups/:id', function (req, res) {
 });
 
 // 3. CLASS MASTER
-app.get('/class-master', function (req, res) {
-  const sql = "SELECT * FROM class_master ORDER BY id DESC";
+app.get('/erp/class-master', function (req, res) {
+  const sql = "SELECT * FROM class_master ORDER BY id ASC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
     res.json({ success: true, data: result });
   });
 });
 
-app.post('/class-master', async function (req, res) {
+app.post('/erp/class-master', async function (req, res) {
   const { school_id, class_name, status, created_by } = req.body;
   try {
     const class_id = await generateMasterId(db, 'class_master', 'CLS', 'class_id');
@@ -2018,7 +4516,7 @@ app.post('/class-master', async function (req, res) {
   }
 });
 
-app.put('/class-master/:id', function (req, res) {
+app.put('/erp/class-master/:id', function (req, res) {
   const id = req.params.id;
   const { class_name, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2029,7 +4527,7 @@ app.put('/class-master/:id', function (req, res) {
   });
 });
 
-app.delete('/class-master/:id', function (req, res) {
+app.delete('/erp/class-master/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM class_master WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2039,15 +4537,15 @@ app.delete('/class-master/:id', function (req, res) {
 });
 
 // 4. SECTIONS MASTER
-app.get('/sections', function (req, res) {
-  const sql = "SELECT * FROM section_master ORDER BY id DESC";
+app.get('/erp/sections', function (req, res) {
+  const sql = "SELECT * FROM section_master ORDER BY id ASC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
     res.json(result);
   });
 });
 
-app.post('/sections', async function (req, res) {
+app.post('/erp/sections', async function (req, res) {
   const { school_id, section_name, status, created_by } = req.body;
   try {
     const section_id = await generateMasterId(db, 'section_master', 'SEC', 'section_id');
@@ -2062,7 +4560,7 @@ app.post('/sections', async function (req, res) {
   }
 });
 
-app.put('/sections/:id', function (req, res) {
+app.put('/erp/sections/:id', function (req, res) {
   const id = req.params.id;
   const { section_name, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2073,7 +4571,7 @@ app.put('/sections/:id', function (req, res) {
   });
 });
 
-app.delete('/sections/:id', function (req, res) {
+app.delete('/erp/sections/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM section_master WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2083,7 +4581,7 @@ app.delete('/sections/:id', function (req, res) {
 });
 
 // 5. SESSIONS MASTER
-app.get('/session', function (req, res) {
+app.get('/erp/session', function (req, res) {
   const sql = "SELECT * FROM master_session ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Fetch failed', error: err });
@@ -2091,7 +4589,7 @@ app.get('/session', function (req, res) {
   });
 });
 
-app.post('/session', async function (req, res) {
+app.post('/erp/session', async function (req, res) {
   const { session_name, status, created_by } = req.body;
   try {
     const session_id = await generateMasterId(db, 'master_session', 'SES', 'session_id');
@@ -2106,7 +4604,7 @@ app.post('/session', async function (req, res) {
   }
 });
 
-app.put('/session/:id', function (req, res) {
+app.put('/erp/session/:id', function (req, res) {
   const id = req.params.id;
   const { session_name, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2117,7 +4615,7 @@ app.put('/session/:id', function (req, res) {
   });
 });
 
-app.delete('/session/:id', function (req, res) {
+app.delete('/erp/session/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_session WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2126,7 +4624,7 @@ app.delete('/session/:id', function (req, res) {
   });
 });
 
-app.get('/fee-plans', (req, res) => {
+app.get('/erp/fee-plans', (req, res) => {
   const sql = "SELECT * FROM master_fee_plans WHERE status = 'Active' ORDER BY fee_name";
   
   db.query(sql, (err, result) => {
@@ -2139,7 +4637,7 @@ app.get('/fee-plans', (req, res) => {
 });
 
 
-app.post('/fee-plans', async function (req, res) {
+app.post('/erp/fee-plans', async function (req, res) {
   const { school_id, fee_name, status, created_by } = req.body;
   try {
     const fee_plan_id = await generateMasterId(db, 'master_fee_plans', 'FP', 'fee_plan_id');
@@ -2154,7 +4652,7 @@ app.post('/fee-plans', async function (req, res) {
   }
 });
 
-app.put('/fee-plans/:id', function (req, res) {
+app.put('/erp/fee-plans/:id', function (req, res) {
   const id = req.params.id;
   const { fee_name, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2165,7 +4663,7 @@ app.put('/fee-plans/:id', function (req, res) {
   });
 });
 
-app.delete('/fee-plans/:id', function (req, res) {
+app.delete('/erp/fee-plans/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_fee_plans WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2175,7 +4673,7 @@ app.delete('/fee-plans/:id', function (req, res) {
 });
 
 // 7. RELIGIONS MASTER
-app.get('/religions', function (req, res) {
+app.get('/erp/religions', function (req, res) {
   const sql = "SELECT * FROM master_religions ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
@@ -2183,7 +4681,7 @@ app.get('/religions', function (req, res) {
   });
 });
 
-app.post('/religions', async function (req, res) {
+app.post('/erp/religions', async function (req, res) {
   const { school_id, religions, status, created_by } = req.body;
   try {
     const religion_id = await generateMasterId(db, 'master_religions', 'REL', 'religion_id');
@@ -2198,7 +4696,7 @@ app.post('/religions', async function (req, res) {
   }
 });
 
-app.put('/religions/:id', function (req, res) {
+app.put('/erp/religions/:id', function (req, res) {
   const id = req.params.id;
   const { religions, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2209,7 +4707,7 @@ app.put('/religions/:id', function (req, res) {
   });
 });
 
-app.delete('/religions/:id', function (req, res) {
+app.delete('/erp/religions/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_religions WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2219,7 +4717,7 @@ app.delete('/religions/:id', function (req, res) {
 });
 
 // 8. CATEGORIES MASTER
-app.get('/api/master_categories', function (req, res) {
+app.get('/erp/master_categories', function (req, res) {
   const sql = "SELECT * FROM master_categories ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ success: false, message: 'GET Error', error: err });
@@ -2227,7 +4725,7 @@ app.get('/api/master_categories', function (req, res) {
   });
 });
 
-app.post('/api/master_categories', async function (req, res) {
+app.post('/erp/master_categories', async function (req, res) {
   const { categories, status, created_by } = req.body;
   try {
     const category_id = await generateMasterId(db, 'master_categories', 'CAT', 'category_id');
@@ -2242,7 +4740,7 @@ app.post('/api/master_categories', async function (req, res) {
   }
 });
 
-app.put('/api/master_categories/:id', function (req, res) {
+app.put('/erp/master_categories/:id', function (req, res) {
   const id = req.params.id;
   const { categories, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2253,7 +4751,7 @@ app.put('/api/master_categories/:id', function (req, res) {
   });
 });
 
-app.delete('/api/master_categories/:id', function (req, res) {
+app.delete('/erp/master_categories/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_categories WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2263,7 +4761,7 @@ app.delete('/api/master_categories/:id', function (req, res) {
 });
 
 // 9. COURSES MASTER
-app.get('/courses', function (req, res) {
+app.get('/erp/courses', function (req, res) {
   const sql = "SELECT * FROM master_courses ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
@@ -2271,7 +4769,7 @@ app.get('/courses', function (req, res) {
   });
 });
 
-app.post('/courses', async function (req, res) {
+app.post('/erp/courses', async function (req, res) {
   const { school_id, courses_name, duration, status, created_by } = req.body;
   try {
     const course_id = await generateMasterId(db, 'master_courses', 'CRS', 'course_id');
@@ -2286,7 +4784,7 @@ app.post('/courses', async function (req, res) {
   }
 });
 
-app.put('/courses/:id', function (req, res) {
+app.put('/erp/courses/:id', function (req, res) {
   const id = req.params.id;
   const { courses_name, duration, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2297,7 +4795,7 @@ app.put('/courses/:id', function (req, res) {
   });
 });
 
-app.delete('/courses/:id', function (req, res) {
+app.delete('/erp/courses/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_courses WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2307,7 +4805,7 @@ app.delete('/courses/:id', function (req, res) {
 });
 
 // 10. GRADES MASTER
-app.get('/grades', function (req, res) {
+app.get('/erp/grades', function (req, res) {
   const sql = "SELECT * FROM grade_master ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
@@ -2315,7 +4813,7 @@ app.get('/grades', function (req, res) {
   });
 });
 
-app.post('/grades', async function (req, res) {
+app.post('/erp/grades', async function (req, res) {
   const { min_marks, max_marks, grade, status, created_by } = req.body;
   try {
     const grade_id = await generateMasterId(db, 'grade_master', 'GRD', 'grade_id');
@@ -2330,7 +4828,7 @@ app.post('/grades', async function (req, res) {
   }
 });
 
-app.put('/grades/:id', function (req, res) {
+app.put('/erp/grades/:id', function (req, res) {
   const id = req.params.id;
   const { min_marks, max_marks, grade, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2341,7 +4839,7 @@ app.put('/grades/:id', function (req, res) {
   });
 });
 
-app.delete('/grades/:id', function (req, res) {
+app.delete('/erp/grades/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM grade_master WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2351,7 +4849,7 @@ app.delete('/grades/:id', function (req, res) {
 });
 
 // 11. PASSING YEARS MASTER
-app.get('/passing-years', function (req, res) {
+app.get('/erp/passing-years', function (req, res) {
   const sql = "SELECT * FROM passing_year ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
@@ -2359,7 +4857,7 @@ app.get('/passing-years', function (req, res) {
   });
 });
 
-app.post('/passing-years', async function (req, res) {
+app.post('/erp/passing-years', async function (req, res) {
   const { paasing_year, status, created_by } = req.body;
   try {
     const passing_year_id = await generateMasterId(db, 'passing_year', 'PY', 'passing_year_id');
@@ -2374,7 +4872,7 @@ app.post('/passing-years', async function (req, res) {
   }
 });
 
-app.put('/passing-years/:id', function (req, res) {
+app.put('/erp/passing-years/:id', function (req, res) {
   const id = req.params.id;
   const { paasing_year, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2385,7 +4883,7 @@ app.put('/passing-years/:id', function (req, res) {
   });
 });
 
-app.delete('/passing-years/:id', function (req, res) {
+app.delete('/erp/passing-years/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM passing_year WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2395,21 +4893,38 @@ app.delete('/passing-years/:id', function (req, res) {
 });
 
 // 12. HOSTELS MASTER
-app.get('/hostels', function (req, res) {
-  const sql = "SELECT * FROM master_hostels ORDER BY id DESC";
-  db.query(sql, function (err, result) {
-    if (err) return res.status(500).json({ message: 'Error fetching hostels', error: err });
-    res.json(result);
+// =============================================
+// GET HOSTELS - WITH SCHOOL ID FILTER
+// =============================================
+app.get('/erp/hostels', function (req, res) {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching hostels for school:', school_id);
+  
+  if (!school_id || school_id === 'undefined' || school_id === 'null') {
+    return res.json([]);
+  }
+  
+  const sql = "SELECT * FROM master_hostels WHERE school_id = ? ORDER BY id DESC";
+  db.query(sql, [school_id], function (err, result) {
+    if (err) {
+      console.error('❌ Error fetching hostels:', err);
+      return res.status(500).json({ message: 'Error fetching hostels', error: err });
+    }
+    console.log(`Found ${result.length} hostels for school:`, school_id);
+    res.json(result);  
   });
 });
-
-app.post('/hostels', async function (req, res) {
-  const { school_id, hostel_name, capacity, status, created_by } = req.body;
+// =============================================
+// 13. HOSTELS MASTER (WITH HOSTEL FEE)
+// =============================================
+app.post('/erp/hostels', async function (req, res) {
+  const { school_id, hostel_name, capacity, hostel_fee, status, created_by } = req.body;
   try {
     const hostel_id = await generateMasterId(db, 'master_hostels', 'HOS', 'hostel_id');
     const currentDateTime = getCurrentDateTime();
-    const sql = `INSERT INTO master_hostels (school_id, hostel_id, hostel_name, capacity, status, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`;
-    db.query(sql, [school_id, hostel_id, hostel_name, capacity, status || 'Active', currentDateTime, created_by || '1'], function (err, result) {
+    const sql = `INSERT INTO master_hostels (school_id, hostel_id, hostel_name, capacity, hostel_fee, status, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+    db.query(sql, [school_id, hostel_id, hostel_name, capacity, hostel_fee || 0, status || 'Active', currentDateTime, created_by || '1'], function (err, result) {
       if (err) return res.status(500).json({ message: 'Insert failed', error: err });
       res.json({ success: true, message: 'Hostel added successfully', data: { id: result.insertId, hostel_id } });
     });
@@ -2418,72 +4933,722 @@ app.post('/hostels', async function (req, res) {
   }
 });
 
-app.put('/hostels/:id', function (req, res) {
+app.put('/erp/hostels/:id', function (req, res) {
   const id = req.params.id;
-  const { hostel_name, capacity, status, updated_by } = req.body;
+  const { hostel_name, capacity, hostel_fee, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
-  const sql = `UPDATE master_hostels SET hostel_name = ?, capacity = ?, status = ?, updated_by = ?, updated_at = ? WHERE id = ?`;
-  db.query(sql, [hostel_name, capacity, status, updated_by, currentDateTime, id], function (err, result) {
+  const sql = `UPDATE master_hostels SET hostel_name = ?, capacity = ?, hostel_fee = ?, status = ?, updated_by = ?, updated_at = ? WHERE id = ?`;
+  db.query(sql, [hostel_name, capacity, hostel_fee || 0, status, updated_by, currentDateTime, id], function (err, result) {
     if (err) return res.status(500).json({ message: 'Update failed', error: err });
     res.json({ success: true, message: 'Hostel updated successfully' });
   });
 });
 
-app.delete('/hostels/:id', function (req, res) {
-  const id = req.params.id;
-  const sql = "DELETE FROM master_hostels WHERE id = ?";
-  db.query(sql, [id], function (err, result) {
-    if (err) return res.status(500).json({ message: 'Delete failed', error: err });
-    res.json({ success: true, message: 'Hostel deleted successfully' });
+// =============================================
+// GET STUDENT HOSTEL FEE - For FeeCollection
+// ✅ INNER JOIN with master_hostels
+// =============================================
+app.get('/erp/student-hostel-fee/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { school_id } = req.query;
+
+  console.log('📊 Fetching hostel fee for student:', { student_id, school_id });
+
+  if (!school_id) {
+    return res.status(400).json({ success: false, message: 'School ID required' });
+  }
+
+  // ✅ INNER JOIN - Only returns data if student has valid hostel assigned
+  const sql = `
+    SELECT 
+      sd.hostel_required,
+      sd.hostel_id,
+      sd.hostel_room_no,
+      h.hostel_name,
+      h.hostel_fee,
+      h.capacity
+    FROM student_details sd
+    INNER JOIN master_hostels h ON sd.hostel_id = h.hostel_id 
+      AND h.school_id = sd.school_id 
+      AND h.status = 'Active'
+    WHERE sd.student_id = ? 
+      AND sd.school_id = ?
+      AND sd.hostel_required = 'Yes'
+    LIMIT 1
+  `;
+
+  db.query(sql, [student_id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching hostel fee:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    
+    console.log(`✅ Hostel fee data:`, result[0] || 'No hostel assigned');
+    
+    res.json({ 
+      success: true, 
+      data: result[0] || null 
+    });
   });
 });
 
-// 13. TRANSPORT ROUTE MASTER (Saves route_id)
-app.get('/transport-route', function (req, res) {
-  const sql = "SELECT * FROM master_transport_route ORDER BY id DESC";
-  db.query(sql, function (err, result) {
-    if (err) return res.status(500).json({ message: 'Data fetch failed', error: err });
-    res.json({ message: 'Data fetched successfully', data: result });
+app.delete('/erp/hostels/:id', function (req, res) {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  const currentDateTime = getCurrentDateTime();
+
+  console.log('🗑️ Deleting hostel:', { id, school_id });
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  // ✅ Check if hostel exists and belongs to this school
+  const checkSql = "SELECT id, hostel_id FROM master_hostels WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking hostel',
+        error: err.message
+      });
+    }
+
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Hostel not found for this school'
+      });
+    }
+
+    const hostelId = checkResult[0].hostel_id;
+
+    // ✅ Check if hostel is assigned to any student
+    const usageSql = "SELECT COUNT(*) as count FROM student_details WHERE hostel_id = ? AND school_id = ?";
+    db.query(usageSql, [hostelId, school_id], (err, usageResult) => {
+      if (err) {
+        console.error('❌ Usage check error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Error checking hostel usage',
+          error: err.message
+        });
+      }
+
+      if (usageResult[0].count > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot delete: This hostel is assigned to ${usageResult[0].count} student(s)`
+        });
+      }
+
+      // ✅ Delete with school_id in WHERE
+      const deleteSql = "DELETE FROM master_hostels WHERE id = ? AND school_id = ?";
+      db.query(deleteSql, [id, school_id], (err) => {
+        if (err) {
+          console.error('❌ Delete error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Failed to delete hostel',
+            error: err.message
+          });
+        }
+        console.log('✅ Hostel deleted successfully, ID:', id);
+        res.json({
+          success: true,
+          message: 'Hostel deleted successfully'
+        });
+      });
+    });
   });
 });
 
-app.post('/transport-route', async function (req, res) {
-  const { route_name, bus_no, pickup_point, monthly_fee, status, created_by } = req.body;
+
+// =============================================
+// TRANSPORT ROUTE MASTER API - WITH SCHOOL ID
+// =============================================
+
+// =============================================
+// 1. GET ALL TRANSPORT ROUTES - SCHOOL WISE
+// =============================================
+app.get('/erp/transport-route', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching transport routes for school:', school_id);
+  
+  // ✅ Build query with school_id filter
+  let sql = "SELECT * FROM master_transport_route WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    // If no school_id, return empty (security)
+    return res.json({ 
+      success: true, 
+      data: [],
+      message: 'School ID is required' 
+    });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching transport routes:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching data',
+        error: err.message
+      });
+    }
+    
+    console.log(`✅ Found ${result.length} routes for school:`, school_id);
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+});
+
+// =============================================
+// 2. GET SINGLE TRANSPORT ROUTE - SCHOOL WISE
+// =============================================
+app.get('/erp/transport-route/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🔍 Fetching route:', { id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = "SELECT * FROM master_transport_route WHERE id = ? AND school_id = ?";
+  
+  db.query(sql, [id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching route:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching data',
+        error: err.message
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Route not found for this school'
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// =============================================
+// 3. CREATE TRANSPORT ROUTE - WITH SCHOOL ID
+// =============================================
+app.post('/erp/transport-route', async (req, res) => {
+  const {
+    school_id,
+    route_name,
+    bus_no,
+    pickup_point,
+    monthly_fee,
+    status,
+    created_by
+  } = req.body;
+  
+  console.log('📝 Creating transport route:', { school_id, route_name, bus_no });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ VALIDATE required fields
+  if (!route_name || !route_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Route name is required'
+    });
+  }
+  
+  if (!bus_no || !bus_no.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Bus number is required'
+    });
+  }
+  
   try {
+    // ✅ Generate unique route_id (RT0001, RT0002, etc.)
     const route_id = await generateMasterId(db, 'master_transport_route', 'RT', 'route_id');
     const currentDateTime = getCurrentDateTime();
-    const sql = `INSERT INTO master_transport_route (route_id, route_name, bus_no, pickup_point, monthly_fee, status, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
-    db.query(sql, [route_id, route_name, bus_no, pickup_point, monthly_fee, status || 'Active', currentDateTime, created_by || '1'], function (err, result) {
-      if (err) return res.status(500).json({ message: 'Insert failed', error: err });
-      res.json({ success: true, message: 'Route added successfully', data: { id: result.insertId, route_id } });
+    
+    const sql = `
+      INSERT INTO master_transport_route 
+      (route_id, school_id, route_name, bus_no, pickup_point, monthly_fee, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(sql, [
+      route_id,
+      school_id,  // ✅ CRITICAL: Add school_id
+      route_name.trim(),
+      bus_no.trim(),
+      pickup_point ? pickup_point.trim() : '',
+      monthly_fee || '0',
+      status || 'Active',
+      currentDateTime,
+      created_by || 'admin'
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Insert error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Insert failed',
+          error: err.message
+        });
+      }
+      
+      console.log('✅ Route created successfully, ID:', result.insertId);
+      res.json({
+        success: true,
+        message: 'Route added successfully',
+        data: {
+          id: result.insertId,
+          route_id: route_id,
+          school_id: school_id,
+          route_name: route_name,
+          bus_no: bus_no
+        }
+      });
     });
   } catch (error) {
-    res.status(500).json({ success: false, message: 'Server error', error: error });
+    console.error('❌ Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
   }
 });
 
-app.put('/transport-route/:id', function (req, res) {
-  const id = req.params.id;
-  const { route_name, bus_no, pickup_point, monthly_fee, status, updated_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
-  const sql = `UPDATE master_transport_route SET route_name = ?, bus_no = ?, pickup_point = ?, monthly_fee = ?, status = ?, updated_by = ?, updated_at = ? WHERE id = ?`;
-  db.query(sql, [route_name, bus_no, pickup_point, monthly_fee, status, updated_by, currentDateTime, id], function (err, result) {
-    if (err) return res.status(500).json({ message: 'Update failed', error: err });
-    res.json({ success: true, message: 'Route updated successfully' });
+// =============================================
+// 4. UPDATE TRANSPORT ROUTE - WITH SCHOOL ID
+// =============================================
+app.put('/erp/transport-route/:id', (req, res) => {
+  const { id } = req.params;
+  const {
+    school_id,
+    route_name,
+    bus_no,
+    pickup_point,
+    monthly_fee,
+    status,
+    updated_by
+  } = req.body;
+  
+  console.log('📝 Updating transport route:', { id, school_id, route_name });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ VALIDATE required fields
+  if (!route_name || !route_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Route name is required'
+    });
+  }
+  
+  if (!bus_no || !bus_no.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Bus number is required'
+    });
+  }
+  
+  // ✅ Check if route exists and belongs to this school
+  const checkSql = "SELECT id FROM master_transport_route WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking route',
+        error: err.message
+      });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Route not found for this school'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    // ✅ UPDATE with school_id in WHERE clause
+    const sql = `
+      UPDATE master_transport_route 
+      SET 
+        route_name = ?,
+        bus_no = ?,
+        pickup_point = ?,
+        monthly_fee = ?,
+        status = ?,
+        updated_by = ?,
+        updated_at = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      route_name.trim(),
+      bus_no.trim(),
+      pickup_point ? pickup_point.trim() : '',
+      monthly_fee || '0',
+      status || 'Active',
+      updated_by || 'admin',
+      currentDateTime,
+      id,
+      school_id  // ✅ CRITICAL: school_id in WHERE
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Route not found or no changes made'
+        });
+      }
+      
+      console.log('✅ Route updated successfully, ID:', id);
+      res.json({
+        success: true,
+        message: 'Route updated successfully'
+      });
+    });
   });
 });
 
-app.delete('/transport-route/:id', function (req, res) {
-  const id = req.params.id;
-  const sql = "DELETE FROM master_transport_route WHERE id = ?";
-  db.query(sql, [id], function (err, result) {
-    if (err) return res.status(500).json({ message: 'Delete failed', error: err });
-    res.json({ success: true, message: 'Route deleted successfully' });
+// =============================================
+// 5. DELETE TRANSPORT ROUTE - WITH SCHOOL ID
+// =============================================
+app.delete('/erp/transport-route/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🗑️ Deleting transport route:', { id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if route exists and belongs to this school
+  const checkSql = "SELECT id FROM master_transport_route WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking route',
+        error: err.message
+      });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Route not found for this school'
+      });
+    }
+    
+    // ✅ Check if route is used in student_details
+    const checkUsageSql = "SELECT COUNT(*) as count FROM student_details WHERE route_id = ? AND school_id = ?";
+    db.query(checkUsageSql, [id, school_id], (err, usageResult) => {
+      if (err) {
+        console.error('❌ Usage check error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Error checking route usage',
+          error: err.message
+        });
+      }
+      
+      if (usageResult[0].count > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot delete: This route is used by ${usageResult[0].count} student(s)`
+        });
+      }
+      
+      // ✅ DELETE with school_id in WHERE
+      const deleteSql = "DELETE FROM master_transport_route WHERE id = ? AND school_id = ?";
+      db.query(deleteSql, [id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Delete error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Delete failed',
+            error: err.message
+          });
+        }
+        
+        console.log('✅ Route deleted successfully, ID:', id);
+        res.json({
+          success: true,
+          message: 'Route deleted successfully'
+        });
+      });
+    });
   });
 });
+
+// =============================================
+// 6. GET TRANSPORT ROUTE SUMMARY - SCHOOL WISE
+// =============================================
+app.get('/erp/transport-route-summary', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching transport route summary for school:', school_id);
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      COUNT(*) as total_routes,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_routes,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_routes,
+      SUM(CAST(monthly_fee AS DECIMAL(10,2))) as total_fee
+    FROM master_transport_route
+    WHERE school_id = ?
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: result[0] || { 
+        total_routes: 0, 
+        active_routes: 0, 
+        inactive_routes: 0,
+        total_fee: 0
+      }
+    });
+  });
+});
+
+// =============================================
+// 7. CHECK ROUTE DUPLICATE - SCHOOL WISE
+// =============================================
+app.get('/erp/transport-route-check-duplicate', (req, res) => {
+  const { school_id, route_name, bus_no, exclude_id } = req.query;
+  
+  console.log('🔍 Checking duplicate route:', { school_id, route_name, bus_no });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  let sql = "SELECT id FROM master_transport_route WHERE school_id = ? AND (";
+  const params = [school_id];
+  const conditions = [];
+  
+  if (route_name && route_name.trim() !== '') {
+    conditions.push("route_name = ?");
+    params.push(route_name.trim());
+  }
+  
+  if (bus_no && bus_no.trim() !== '') {
+    conditions.push("bus_no = ?");
+    params.push(bus_no.trim());
+  }
+  
+  if (conditions.length === 0) {
+    return res.json({
+      success: true,
+      data: { exists: false }
+    });
+  }
+  
+  sql += conditions.join(' OR ');
+  sql += ")";
+  
+  if (exclude_id && exclude_id !== 'undefined' && exclude_id !== 'null') {
+    sql += " AND id != ?";
+    params.push(exclude_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error checking duplicate:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking duplicate',
+        error: err.message
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: {
+        exists: result.length > 0,
+        count: result.length,
+        duplicates: result
+      }
+    });
+  });
+});
+
+// =============================================
+// 8. BULK DELETE TRANSPORT ROUTES - SCHOOL WISE
+// =============================================
+app.post('/erp/transport-route/bulk-delete', (req, res) => {
+  const { ids, school_id } = req.body;
+  
+  console.log('🗑️ Bulk deleting transport routes:', { ids, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!ids || !Array.isArray(ids) || ids.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'No routes selected for deletion'
+    });
+  }
+  
+  // ✅ Check if all routes belong to this school
+  const placeholders = ids.map(() => '?').join(',');
+  const checkSql = `SELECT id FROM master_transport_route WHERE id IN (${placeholders}) AND school_id = ?`;
+  const checkParams = [...ids, school_id];
+  
+  db.query(checkSql, checkParams, (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking routes',
+        error: err.message
+      });
+    }
+    
+    if (checkResult.length !== ids.length) {
+      return res.status(400).json({
+        success: false,
+        message: 'Some routes do not belong to this school'
+      });
+    }
+    
+    // ✅ Check if any route is used
+    const usageSql = `SELECT COUNT(*) as count FROM student_details WHERE route_id IN (${placeholders}) AND school_id = ?`;
+    db.query(usageSql, [...ids, school_id], (err, usageResult) => {
+      if (err) {
+        console.error('❌ Usage check error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Error checking route usage',
+          error: err.message
+        });
+      }
+      
+      if (usageResult[0].count > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot delete: ${usageResult[0].count} route(s) are used by students`
+        });
+      }
+      
+      // ✅ Delete all routes
+      const deleteSql = `DELETE FROM master_transport_route WHERE id IN (${placeholders}) AND school_id = ?`;
+      db.query(deleteSql, [...ids, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Delete error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Delete failed',
+            error: err.message
+          });
+        }
+        
+        console.log(`✅ ${result.affectedRows} routes deleted successfully`);
+        res.json({
+          success: true,
+          message: `${result.affectedRows} routes deleted successfully`,
+          data: {
+            deleted_count: result.affectedRows
+          }
+        });
+      });
+    });
+  });
+});
+
+console.log('✅ Transport Route Master APIs with School ID loaded');
+  
+
 
 // 14. TRANSPORT TYPES MASTER (Saves transport_type_id)
-app.get('/transport-types', function (req, res) {
+app.get('/erp/transport-types', function (req, res) {
   const sql = "SELECT * FROM master_transport_type ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) return res.status(500).json({ message: 'Error fetching data', error: err });
@@ -2491,7 +5656,7 @@ app.get('/transport-types', function (req, res) {
   });
 });
 
-app.post('/transport-types', async function (req, res) {
+app.post('/erp/transport-types', async function (req, res) {
   const { transport_type, status, created_by } = req.body;
   try {
     const transport_type_id = await generateMasterId(db, 'master_transport_type', 'TT', 'transport_type_id');
@@ -2506,7 +5671,7 @@ app.post('/transport-types', async function (req, res) {
   }
 });
 
-app.put('/transport-types/:id', function (req, res) {
+app.put('/erp/transport-types/:id', function (req, res) {
   const id = req.params.id;
   const { transport_type, status, updated_by } = req.body;
   const currentDateTime = getCurrentDateTime();
@@ -2517,7 +5682,21 @@ app.put('/transport-types/:id', function (req, res) {
   });
 });
 
-app.delete('/transport-types/:id', function (req, res) {
+// =============================================
+// API to get students for Face Attendance Dropdown
+// =============================================
+app.get('/erp/get-face-students', (req, res) => {
+    const { school_id } = req.query;
+    if (!school_id) return res.status(400).json({ success: false, message: 'School ID required' });
+
+    // Sirf ID aur Naam manga hai database se
+    db.query("SELECT student_id, student_name as name FROM student_registration WHERE school_id = ? AND status = 'Active'", [school_id], (err, result) => {
+        if (err) return res.status(500).json({ success: false, error: err.message });
+        res.json({ success: true, data: result });
+    });
+});
+
+app.delete('/erp/transport-types/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_transport_type WHERE id = ?";
   db.query(sql, [id], function (err, result) {
@@ -2526,102 +5705,61 @@ app.delete('/transport-types/:id', function (req, res) {
   });
 });
 
-// 15. FEE STRUCTURE MASTER (Saves fee_structure_id)
-app.get('/fee-structure', function (req, res) {
-  const sql = `
-    SELECT fs.*, cm.class_name 
-    FROM master_fee_structure fs
-    LEFT JOIN class_master cm ON fs.class_id = cm.class_id
-    ORDER BY fs.id DESC
-  `;
-  
-  db.query(sql, function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
-  });
-});
 
-app.get('/fee-structure/class/:class_id', function (req, res) {
+// =============================================
+// server.js - ✅ FIXED GET FEE STRUCTURE BY CLASS
+
+// =============================================
+// GET FEE STRUCTURE BY CLASS - FIXED
+// =============================================
+app.get('/erp/fee-structure/class/:class_id', function (req, res) {
   const class_id = req.params.class_id;
-  const sql = "SELECT * FROM master_fee_structure WHERE class_id = ? AND status = 'Active'";
+  const { school_id } = req.query;
   
-  db.query(sql, [class_id], function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
-  });
-});
-
-app.post('/fee-structure', async function (req, res) {
-  const {
-    class_id,
-    fee_name,
-    fee_type,
-    amount,
-    description,
-    status,
-    created_by
-  } = req.body;
+  console.log('🔍 Fetching fee structure for class:', class_id, 'school:', school_id);
   
-  try {
-    const fee_structure_id = await generateMasterId(db, 'master_fee_structure', 'FS', 'fee_structure_id');
-    const currentDateTime = getCurrentDateTime();
-    
-    const sql = `
-      INSERT INTO master_fee_structure
-      (fee_structure_id, class_id, fee_name, fee_type, amount, description, status, created_at, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
-    
-    db.query(
-      sql,
-      [fee_structure_id, class_id, fee_name, fee_type, amount, description, status || 'Active', currentDateTime, created_by || '1'],
-      function (err, result) {
-        if (err) {
-          console.error('Insert error:', err);
-          return res.status(500).json({
-            success: false,
-            message: 'Insert failed',
-            error: err
-          });
-        }
-        
-        res.json({
-          success: true,
-          message: 'Fee structure added successfully',
-          data: {
-            id: result.insertId,
-            fee_structure_id: fee_structure_id
-          }
-        });
-      }
-    );
-  } catch (error) {
-    console.error('Server error:', error);
-    res.status(500).json({
+  // ✅ CRITICAL: School ID is required
+  if (!school_id) {
+    return res.status(400).json({
       success: false,
-      message: 'Server error',
-      error: error
+      message: 'School ID is required'
     });
   }
+  
+  const sql = `
+    SELECT 
+      fs.*,
+      fn.fee_name
+    FROM master_fee_structure fs
+    LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
+    WHERE fs.class_id = ? 
+      AND fs.school_id = ?
+      AND fs.status = 'Active'
+    ORDER BY fs.id ASC
+  `;
+  
+  db.query(sql, [class_id, school_id], function (err, result) {
+    if (err) {
+      console.error('Error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching data',
+        error: err.message
+      });
+    }
+    
+    console.log('✅ Fee structure found:', result.length);
+    res.json({
+      success: true,
+      data: result || []
+    });
+  });
 });
 
-app.put('/fee-structure/:id', function (req, res) {
+// POST - Create new fee structure (WITH DUPLICATE CHECK)
+
+
+app.put('/erp/fee-structure/:id', function (req, res) {
   const id = req.params.id;
   const {
     class_id,
@@ -2671,7 +5809,7 @@ app.put('/fee-structure/:id', function (req, res) {
   );
 });
 
-app.delete('/fee-structure/:id', function (req, res) {
+app.delete('/erp/fee-structure/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_fee_structure WHERE id = ?";
   
@@ -2694,8 +5832,8 @@ app.delete('/fee-structure/:id', function (req, res) {
 });
 
 // 16. PREVIOUS CLASS MASTER (Saves previous_class_id)
-app.get('/previous-class', function (req, res) {
-  const sql = "SELECT * FROM previous_class ORDER BY id DESC";
+app.get('/erp/previous-class', function (req, res) {
+  const sql = "SELECT * FROM previous_class ORDER BY id ASC";
   
   db.query(sql, function (err, result) {
     if (err) {
@@ -2711,7 +5849,7 @@ app.get('/previous-class', function (req, res) {
   });
 });
 
-app.get('/previous-class/:id', function (req, res) {
+app.get('/erp/previous-class/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM previous_class WHERE id = ?";
   
@@ -2729,7 +5867,7 @@ app.get('/previous-class/:id', function (req, res) {
   });
 });
 
-app.post('/previous-class', async function (req, res) {
+app.post('/erp/previous-class', async function (req, res) {
   const {
     previous_class_name,
     created_by
@@ -2778,7 +5916,7 @@ app.post('/previous-class', async function (req, res) {
   }
 });
 
-app.put('/previous-class/:id', function (req, res) {
+app.put('/erp/previous-class/:id', function (req, res) {
   const id = req.params.id;
   const {
     previous_class_name,
@@ -2818,7 +5956,7 @@ app.put('/previous-class/:id', function (req, res) {
   );
 });
 
-app.delete('/previous-class/:id', function (req, res) {
+app.delete('/erp/previous-class/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM previous_class WHERE id = ?";
   
@@ -2839,8 +5977,6 @@ app.delete('/previous-class/:id', function (req, res) {
     });
   });
 });
-
-
 
 // =============================================
 // FIXED: PREVIOUS YEARS MASTER API
@@ -2876,7 +6012,7 @@ const generatePreviousYearId = async (db) => {
 };
 
 // GET all previous years
-app.get('/previous-years', function (req, res) {
+app.get('/erp/previous-years', function (req, res) {
   const sql = "SELECT * FROM master_previous_years ORDER BY id DESC";
   db.query(sql, function (err, result) {
     if (err) {
@@ -2895,7 +6031,7 @@ app.get('/previous-years', function (req, res) {
 });
 
 // GET single previous year by ID
-app.get('/previous-years/:id', function (req, res) {
+app.get('/erp/previous-years/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM master_previous_years WHERE id = ?";
   
@@ -2915,7 +6051,7 @@ app.get('/previous-years/:id', function (req, res) {
 });
 
 // POST - Create new previous year
-app.post('/previous-years', async function (req, res) {
+app.post('/erp/previous-years', async function (req, res) {
   const {
     previous_year_name,
     status,
@@ -2974,7 +6110,7 @@ app.post('/previous-years', async function (req, res) {
 });
 
 // PUT - Update previous year
-app.put('/previous-years/:id', function (req, res) {
+app.put('/erp/previous-years/:id', function (req, res) {
   const id = req.params.id;
   const {
     previous_year_name,
@@ -3032,7 +6168,7 @@ app.put('/previous-years/:id', function (req, res) {
 });
 
 // DELETE - Delete previous year
-app.delete('/previous-years/:id', function (req, res) {
+app.delete('/erp/previous-years/:id', function (req, res) {
   const id = req.params.id;
   const sql = "DELETE FROM master_previous_years WHERE id = ?";
   
@@ -3063,15 +6199,12 @@ app.delete('/previous-years/:id', function (req, res) {
 
 console.log('✅ Previous Years API loaded successfully');
 
-
-
-
 // =========================
 // SCHOOL TYPE MASTER API
 // =========================
 
 // GET all school types
-app.get('/school-types', function (req, res) {
+app.get('/erp/school-types', function (req, res) {
   const sql = "SELECT * FROM master_school_type ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -3089,7 +6222,7 @@ app.get('/school-types', function (req, res) {
 });
 
 // POST - Create new school type
-app.post('/school-types', async function (req, res) {
+app.post('/erp/school-types', async function (req, res) {
   const {
     school_id,
     school_type_name,
@@ -3141,7 +6274,7 @@ app.post('/school-types', async function (req, res) {
 });
 
 // PUT - Update school type
-app.put('/school-types/:id', function (req, res) {
+app.put('/erp/school-types/:id', function (req, res) {
   const id = req.params.id;
   const {
     school_type_name,
@@ -3184,7 +6317,7 @@ app.put('/school-types/:id', function (req, res) {
 });
 
 // DELETE - Delete school type
-app.delete('/school-types/:id', function (req, res) {
+app.delete('/erp/school-types/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_school_type WHERE id = ?";
@@ -3211,7 +6344,7 @@ app.delete('/school-types/:id', function (req, res) {
 // =========================
 
 // GET all boards
-app.get('/boards', function (req, res) {
+app.get('/erp/boards', function (req, res) {
   const sql = "SELECT * FROM master_boards ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -3229,7 +6362,7 @@ app.get('/boards', function (req, res) {
 });
 
 // POST - Create new board
-app.post('/boards', function (req, res) {
+app.post('/erp/boards', function (req, res) {
   const {
     school_id,
     boards_type,
@@ -3270,7 +6403,7 @@ app.post('/boards', function (req, res) {
 });
 
 // PUT - Update board
-app.put('/boards/:id', function (req, res) {
+app.put('/erp/boards/:id', function (req, res) {
   const id = req.params.id;
   const {
     boards_type,
@@ -3313,7 +6446,7 @@ app.put('/boards/:id', function (req, res) {
 });
 
 // DELETE - Delete board
-app.delete('/boards/:id', function (req, res) {
+app.delete('/erp/boards/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_boards WHERE id = ?";
@@ -3334,14 +6467,12 @@ app.delete('/boards/:id', function (req, res) {
     });
   });
 });
-
-
 // =========================
 // MEDIUMS MASTER API
 // =========================
 
 // GET all mediums
-app.get('/mediums', function (req, res) {
+app.get('/erp/mediums', function (req, res) {
   const sql = "SELECT * FROM master_mediums ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -3359,7 +6490,7 @@ app.get('/mediums', function (req, res) {
 });
 
 // POST - Create new medium
-app.post('/mediums', async function (req, res) {
+app.post('/erp/mediums', async function (req, res) {
   const {
     school_id,
     mediums_name,
@@ -3411,7 +6542,7 @@ app.post('/mediums', async function (req, res) {
 });
 
 // PUT - Update medium
-app.put('/mediums/:id', function (req, res) {
+app.put('/erp/mediums/:id', function (req, res) {
   const id = req.params.id;
   const {
     mediums_name,
@@ -3454,7 +6585,7 @@ app.put('/mediums/:id', function (req, res) {
 });
 
 // DELETE - Delete medium
-app.delete('/mediums/:id', function (req, res) {
+app.delete('/erp/mediums/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_mediums WHERE id = ?";
@@ -3481,7 +6612,7 @@ app.delete('/mediums/:id', function (req, res) {
 // =========================
 
 // GET all states
-app.get('/states', function (req, res) {
+app.get('/erp/states', function (req, res) {
   const sql = "SELECT * FROM master_state ORDER BY state_name ASC";
   
   db.query(sql, function (err, result) {
@@ -3499,7 +6630,7 @@ app.get('/states', function (req, res) {
 });
 
 // GET single state by ID
-app.get('/states/:id', function (req, res) {
+app.get('/erp/states/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM master_state WHERE id = ?";
   
@@ -3518,7 +6649,7 @@ app.get('/states/:id', function (req, res) {
 });
 
 // POST - Create new state
-app.post('/states', function (req, res) {
+app.post('/erp/states', function (req, res) {
   const {
     school_id,
     state_name,
@@ -3559,7 +6690,7 @@ app.post('/states', function (req, res) {
 });
 
 // PUT - Update state
-app.put('/states/:id', function (req, res) {
+app.put('/erp/states/:id', function (req, res) {
   const id = req.params.id;
   const {
     state_name,
@@ -3602,7 +6733,7 @@ app.put('/states/:id', function (req, res) {
 });
 
 // DELETE - Delete state
-app.delete('/states/:id', function (req, res) {
+app.delete('/erp/states/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_state WHERE id = ?";
@@ -3629,7 +6760,7 @@ app.delete('/states/:id', function (req, res) {
 // =========================
 
 // GET all districts
-app.get('/districts', function (req, res) {
+app.get('/erp/districts', function (req, res) {
   const sql = "SELECT * FROM master_district ORDER BY district_name ASC";
   
   db.query(sql, function (err, result) {
@@ -3647,7 +6778,7 @@ app.get('/districts', function (req, res) {
 });
 
 // POST - Create new district
-app.post('/districts', function (req, res) {
+app.post('/erp/districts', function (req, res) {
   const {
     school_id,
     district_name,
@@ -3689,7 +6820,7 @@ app.post('/districts', function (req, res) {
 });
 
 // PUT - Update district
-app.put('/districts/:id', function (req, res) {
+app.put('/erp/districts/:id', function (req, res) {
   const id = req.params.id;
   const {
     district_name,
@@ -3734,7 +6865,7 @@ app.put('/districts/:id', function (req, res) {
 });
 
 // DELETE - Delete district
-app.delete('/districts/:id', function (req, res) {
+app.delete('/erp/districts/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_district WHERE id = ?";
@@ -3762,7 +6893,7 @@ app.delete('/districts/:id', function (req, res) {
 
 // GET school profile
 
-app.get('/school-profile', function (req, res) {
+app.get('/erp/school-profile', function (req, res) {
   const sql = "SELECT * FROM school_registration LIMIT 1";
   
   db.query(sql, function (err, result) {
@@ -3815,7 +6946,7 @@ const getNextRegId = (lastId) => {
 };
 
 // POST - Create/Update school profile
-app.post('/school-profile', upload.single('school_logo'), async function (req, res) {
+app.post('/erp/school-profile', upload.single('school_logo'), async function (req, res) {
   const data = req.body;
   const currentDateTime = getCurrentDateTime();
   let logoPath = null;
@@ -4028,7 +7159,7 @@ app.post('/school-profile', upload.single('school_logo'), async function (req, r
 // =========================
 
 // GET all roles
-app.get('/roles', function (req, res) {
+app.get('/erp/roles', function (req, res) {
   const sql = "SELECT * FROM role_master ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -4046,7 +7177,7 @@ app.get('/roles', function (req, res) {
 });
 
 // POST - Create new role
-app.post('/roles', async function (req, res) {
+app.post('/erp/roles', async function (req, res) {
   const {
     school_id,
     role,
@@ -4098,7 +7229,7 @@ app.post('/roles', async function (req, res) {
 });
 
 // PUT - Update role
-app.put('/roles/:id', function (req, res) {
+app.put('/erp/roles/:id', function (req, res) {
   const id = req.params.id;
   const {
     role,
@@ -4141,7 +7272,7 @@ app.put('/roles/:id', function (req, res) {
 });
 
 // DELETE - Delete role
-app.delete('/roles/:id', function (req, res) {
+app.delete('/erp/roles/:id', function (req, res) {
   const id = req.params.id;
   
   // Check if role is being used
@@ -4188,7 +7319,7 @@ app.delete('/roles/:id', function (req, res) {
 // =========================
 
 // GET all users
-app.get('/login', function (req, res) {
+app.get('/erp/login', function (req, res) {
   const sql = "SELECT * FROM login ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -4206,7 +7337,7 @@ app.get('/login', function (req, res) {
 });
 
 // POST - Create new user
-app.post('/login', async function (req, res) {
+app.post('/erp/login', async function (req, res) {
   const {
     school_id,
     email,
@@ -4260,7 +7391,7 @@ app.post('/login', async function (req, res) {
 });
 
 // PUT - Update user
-app.put('/login/:id', function (req, res) {
+app.put('/erp/login/:id', function (req, res) {
   const id = req.params.id;
   const {
     email,
@@ -4312,7 +7443,7 @@ app.put('/login/:id', function (req, res) {
 });
 
 // DELETE - Delete user
-app.delete('/login/:id', function (req, res) {
+app.delete('/erp/login/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM login WHERE id = ?";
@@ -4334,8 +7465,6 @@ app.delete('/login/:id', function (req, res) {
   });
 });
 
-
-
 //2026-22-06
 // staff 
 
@@ -4344,7 +7473,7 @@ app.delete('/login/:id', function (req, res) {
 // =========================
 
 // GET all departments
-app.get('/staff-departments', function (req, res) {
+app.get('/erp/staff-departments', function (req, res) {
   const sql = "SELECT * FROM staff_departments_master ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -4362,7 +7491,7 @@ app.get('/staff-departments', function (req, res) {
 });
 
 // GET single department
-app.get('/staff-departments/:id', function (req, res) {
+app.get('/erp/staff-departments/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM staff_departments_master WHERE id = ?";
   
@@ -4381,7 +7510,7 @@ app.get('/staff-departments/:id', function (req, res) {
 });
 
 // POST - Create new department with unique ID
-app.post('/staff-departments', async function (req, res) {
+app.post('/erp/staff-departments', async function (req, res) {
   const {
     school_id,
     department_name,
@@ -4459,7 +7588,7 @@ async function generateDepartmentId(db, tableName, prefix, idColumn) {
 }
 
 // PUT - Update department
-app.put('/staff-departments/:id', function (req, res) {
+app.put('/erp/staff-departments/:id', function (req, res) {
   const id = req.params.id;
   const {
     department_name,
@@ -4500,7 +7629,7 @@ app.put('/staff-departments/:id', function (req, res) {
 });
 
 // DELETE - Delete department
-app.delete('/staff-departments/:id', function (req, res) {
+app.delete('/erp/staff-departments/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this department is used by any staff
@@ -4547,7 +7676,7 @@ app.delete('/staff-departments/:id', function (req, res) {
 // =========================
 
 // GET all designations
-app.get('/staff-designations', function (req, res) {
+app.get('/erp/staff-designations', function (req, res) {
   const sql = "SELECT * FROM staff_designation_master ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -4565,7 +7694,7 @@ app.get('/staff-designations', function (req, res) {
 });
 
 // GET single designation
-app.get('/staff-designations/:id', function (req, res) {
+app.get('/erp/staff-designations/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM staff_designation_master WHERE id = ?";
   
@@ -4584,7 +7713,7 @@ app.get('/staff-designations/:id', function (req, res) {
 });
 
 // POST - Create new designation with unique ID
-app.post('/staff-designations', async function (req, res) {
+app.post('/erp/staff-designations', async function (req, res) {
   const {
     school_id,
     designation_name,
@@ -4661,7 +7790,7 @@ async function generateDesignationId(db, tableName, prefix, idColumn) {
 }
 
 // PUT - Update designation
-app.put('/staff-designations/:id', function (req, res) {
+app.put('/erp/staff-designations/:id', function (req, res) {
   const id = req.params.id;
   const {
     designation_name,
@@ -4702,7 +7831,7 @@ app.put('/staff-designations/:id', function (req, res) {
 });
 
 // DELETE - Delete designation
-app.delete('/staff-designations/:id', function (req, res) {
+app.delete('/erp/staff-designations/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this designation is used by any staff
@@ -4748,7 +7877,7 @@ app.delete('/staff-designations/:id', function (req, res) {
 // =========================
 
 // GET all staff document types
-app.get('/staff-document-types', function (req, res) {
+app.get('/erp/staff-document-types', function (req, res) {
   const sql = "SELECT * FROM master_staff_document_type ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -4766,7 +7895,7 @@ app.get('/staff-document-types', function (req, res) {
 });
 
 // GET single document type
-app.get('/staff-document-types/:id', function (req, res) {
+app.get('/erp/staff-document-types/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM master_staff_document_type WHERE id = ?";
   
@@ -4785,7 +7914,7 @@ app.get('/staff-document-types/:id', function (req, res) {
 });
 
 // POST - Create new staff document type
-app.post('/staff-document-types', async function (req, res) {
+app.post('/erp/staff-document-types', async function (req, res) {
   const {
     school_id,
     document_name,
@@ -4863,7 +7992,7 @@ async function generateStaffDocTypeId(db, tableName, prefix, idColumn) {
 }
 
 // PUT - Update staff document type
-app.put('/staff-document-types/:id', function (req, res) {
+app.put('/erp/staff-document-types/:id', function (req, res) {
   const id = req.params.id;
   const {
     document_name,
@@ -4906,7 +8035,7 @@ app.put('/staff-document-types/:id', function (req, res) {
 });
 
 // DELETE - Delete staff document type
-app.delete('/staff-document-types/:id', function (req, res) {
+app.delete('/erp/staff-document-types/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this document type is used by any staff certificate
@@ -4950,54 +8079,10 @@ app.delete('/staff-document-types/:id', function (req, res) {
 
 // 23-05-2026
 
-
-// =========================
-// STAFF ID GENERATION
-// =========================
-const generateEmployeeId = async (db) => {
-  return new Promise((resolve, reject) => {
-    const sql = "SELECT employee_id FROM staff ORDER BY id DESC LIMIT 1";
-    db.query(sql, (err, result) => {
-      if (err) return reject(err);
-      let newId = 'EMP00001';
-      if (result.length > 0 && result[0].employee_id) {
-        const match = result[0].employee_id.match(/\d+/);
-        if (match) newId = `EMP${(parseInt(match[0]) + 1).toString().padStart(5, '0')}`;
-      }
-      resolve(newId);
-    });
-  });
-};
-
-const generateStaffRegistrationId = async (db) => {
-  return new Promise((resolve, reject) => {
-    const sql = "SELECT registration_id FROM staff ORDER BY id DESC LIMIT 1";
-    db.query(sql, (err, result) => {
-      if (err) return reject(err);
-      let newId = 'STAFFREG00001';
-      if (result.length > 0 && result[0].registration_id) {
-        const match = result[0].registration_id.match(/\d+/);
-        if (match) newId = `STAFFREG${(parseInt(match[0]) + 1).toString().padStart(5, '0')}`;
-      }
-      resolve(newId);
-    });
-  });
-};
-
-app.get('/generate-staff-ids', async (req, res) => {
-  try {
-    const employee_id = await generateEmployeeId(db);
-    const registration_id = await generateStaffRegistrationId(db);
-    res.json({ success: true, data: { employee_id, registration_id } });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
 // =========================
 // DISTRICTS BY STATE API
 // =========================
-app.get('/districts/by-state/:stateId', (req, res) => {
+app.get('/erp/districts/by-state/:stateId', (req, res) => {
   const stateId = req.params.stateId;
   const sql = "SELECT id, district_id, district_name FROM master_district WHERE state_id = ? ORDER BY district_name ASC";
   
@@ -5015,7 +8100,7 @@ app.get('/districts/by-state/:stateId', (req, res) => {
 // =========================
 // LOGIN AUTHENTICATION API - Using Staff Table
 // =========================
-app.post('/login/authenticate', (req, res) => {
+app.post('/erp/login/authenticate', (req, res) => {
   const { email, password } = req.body;
   
   console.log('Login attempt:', { email, password });
@@ -5095,507 +8180,44 @@ app.post('/login/authenticate', (req, res) => {
   });
 });
 
-
-
-
-
-// =============================================
-app.get('/staff', (req, res) => {
-  const sql = `SELECT 
-      s.*,
-      d.department_name,
-      des.designation_name,
-      st.state_name,
-      dist.district_name,
-      r.role as role_name
-    FROM staff s 
-    LEFT JOIN staff_departments_master d ON s.department_id = d.department_id
-    LEFT JOIN staff_designation_master des ON s.designation_id = des.designation_id
-    LEFT JOIN master_state st ON s.state_id = st.state_id
-    LEFT JOIN master_district dist ON s.district_id = dist.district_id
-    LEFT JOIN role_master r ON s.role_id = r.role_id
-    ORDER BY s.id DESC`;
-  
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    const safeResult = result.map(staff => {
-      delete staff.password;
-      return staff;
-    });
-    res.json({ success: true, data: safeResult });
-  });
-});
-
 // =============================================
 // 4. GET SINGLE STAFF (WITH SUBJECTS)
+// ============================================
 // =============================================
-app.get('/staff/:id', async (req, res) => {
-  const id = req.params.id;
-  
-  try {
-    const staffSql = `SELECT 
-        s.*,
-        d.department_name,
-        des.designation_name,
-        st.state_name,
-        dist.district_name,
-        r.role as role_name
-      FROM staff s 
-      LEFT JOIN staff_departments_master d ON s.department_id = d.department_id
-      LEFT JOIN staff_designation_master des ON s.designation_id = des.designation_id
-      LEFT JOIN master_state st ON s.state_id = st.state_id
-      LEFT JOIN master_district dist ON s.district_id = dist.district_id
-      LEFT JOIN role_master r ON s.role_id = r.role_id
-      WHERE s.id = ?`;
+// GENERATE STAFF IDS - FIXED
+// =============================================
+app.get('/erp/generate-staff-ids', async (req, res) => {
+    const { school_id } = req.query;
     
-    const staffResult = await new Promise((resolve, reject) => {
-      db.query(staffSql, [id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+    console.log('📝 Generating staff IDs for school:', school_id);
     
-    if (staffResult.length === 0) {
-      return res.status(404).json({ success: false, message: 'Staff not found' });
-    }
-    
-    delete staffResult[0].password;
-    
-    // Parse subject_id to get subject names
-    let subjects = [];
-    if (staffResult[0].subject_id) {
-      try {
-        const subjectIds = JSON.parse(staffResult[0].subject_id);
-        if (subjectIds.length > 0) {
-          const placeholders = subjectIds.map(() => '?').join(',');
-          const subjectSql = `SELECT subject_id, subject_name FROM master_subjects WHERE subject_id IN (${placeholders})`;
-          const subjectResult = await new Promise((resolve, reject) => {
-            db.query(subjectSql, subjectIds, (err, result) => {
-              if (err) reject(err);
-              else resolve(result);
-            });
-          });
-          subjects = subjectResult;
-        }
-      } catch(e) {
-        console.error('Error parsing subjects:', e);
-      }
-    }
-    
-    const docSql = "SELECT * FROM staff_document WHERE employee_id = ? ORDER BY id DESC";
-    const documents = await new Promise((resolve, reject) => {
-      db.query(docSql, [staffResult[0].employee_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    res.json({ 
-      success: true, 
-      data: staffResult[0],
-      documents: documents,
-      subjects: subjects  // ✅ ADD THIS - Send subjects separately
-    });
-    
-  } catch (error) {
-    console.error('Error fetching staff:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-
-app.post('/staff', upload.any(), async (req, res) => {
-  try {
-    const data = JSON.parse(req.body.staff_data);
-    const currentDateTime = getCurrentDateTime();
-    const employee_id = await generateEmployeeId(db);
-    const registration_id = await generateStaffRegistrationId(db);
-    
-    let photoPath = null;
-    const photoFile = req.files?.find(f => f.fieldname === 'profile_photo');
-    if (photoFile) {
-      const staffDir = path.join(__dirname, 'uploads', 'staff', employee_id);
-      if (!fs.existsSync(staffDir)) fs.mkdirSync(staffDir, { recursive: true });
-      const ext = path.extname(photoFile.originalname);
-      const filename = `profile_${employee_id}${ext}`;
-      fs.renameSync(photoFile.path, path.join(staffDir, filename));
-      photoPath = `/uploads/staff/${employee_id}/${filename}`;
-    }
-
-    const staffData = {
-      school_id: 1,
-      employee_id: employee_id,
-      registration_id: registration_id,
-      first_name: data.first_name,
-      last_name: data.last_name,
-      gender: data.gender,
-      dob: data.dob,
-      blood_group: data.blood_group,
-      mobile: data.mobile,
-      email: data.email,
-      password: data.password,
-      address: data.address,
-      city: data.city,
-      state_id: data.state_id,
-      district_id: data.district_id,
-      pincode: data.pincode,
-      department_id: data.department_id,
-      designation_id: data.designation_id,
-      joining_date: data.joining_date,
-      role_id: data.role_id,
-      subject_id: data.subject_id || null,  // ✅ ADD THIS LINE - Save subjects as JSON
-      basic_salary: data.basic_salary || 0,
-      profile_photo: photoPath,
-      status: data.status || 'Active',
-      created_at: currentDateTime,
-      created_by: data.created_by || 'admin'
-    };
-
-    const result = await new Promise((resolve, reject) => {
-      db.query("INSERT INTO staff SET ?", staffData, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-
-    // Staff Log
-    const logData = { 
-      school_id: staffData.school_id,
-      employee_id: staffData.employee_id,
-      registration_id: staffData.registration_id,
-      first_name: staffData.first_name,
-      last_name: staffData.last_name,
-      gender: staffData.gender,
-      dob: staffData.dob,
-      blood_group: staffData.blood_group,
-      mobile: staffData.mobile,
-      email: staffData.email,
-      password: staffData.password,
-      address: staffData.address,
-      city: staffData.city,
-      state_id: staffData.state_id,
-      district_id: staffData.district_id,
-      pincode: staffData.pincode,
-      department_id: staffData.department_id,
-      designation_id: staffData.designation_id,
-      joining_date: staffData.joining_date,
-      role_id: staffData.role_id,
-      subject_id: staffData.subject_id,  // ✅ ADD THIS LINE
-      basic_salary: staffData.basic_salary,
-      profile_photo: staffData.profile_photo,
-      status: staffData.status,
-      created_at: currentDateTime,
-      created_by: data.created_by || 'admin',
-      action: 'INSERT'
-    };
-    
-    await new Promise((resolve, reject) => {
-      db.query("INSERT INTO staff_log SET ?", logData, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-
-    // Documents
-    const documentFiles = req.files?.filter(f => f.fieldname !== 'profile_photo') || [];
-    for (let i = 0; i < documentFiles.length; i++) {
-      const file = documentFiles[i];
-      let document_type_id = 'SDT001';
-      for (const key in req.body) {
-        if (key.startsWith('document_type_id_') && req.body[key]) {
-          document_type_id = req.body[key];
-          break;
-        }
-      }
-      
-      const staffDir = path.join(__dirname, 'uploads', 'staff', employee_id, 'documents');
-      if (!fs.existsSync(staffDir)) fs.mkdirSync(staffDir, { recursive: true });
-      const ext = path.extname(file.originalname);
-      const filename = `${document_type_id}_${Date.now()}${ext}`;
-      fs.renameSync(file.path, path.join(staffDir, filename));
-      const docUrl = `/uploads/staff/${employee_id}/documents/${filename}`;
-      
-      await new Promise((resolve, reject) => {
-        db.query("INSERT INTO staff_document (employee_id, document_type_id, document_name_url, created_at, created_by) VALUES (?, ?, ?, ?, ?)",
-          [employee_id, document_type_id, docUrl, currentDateTime, data.created_by || 'admin'],
-          (err) => {
-            if (err) reject(err);
-            else resolve();
-          });
-      });
-    }
-
-    res.json({ 
-      success: true, 
-      message: 'Staff registered successfully', 
-      data: { 
-        id: result.insertId, 
-        employee_id, 
-        registration_id 
-      } 
-    });
-  } catch (error) {
-    console.error('Error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-
-app.put('/staff/:id', upload.any(), async (req, res) => {
-  try {
-    const data = JSON.parse(req.body.staff_data);
-    const currentDateTime = getCurrentDateTime();
-    
-    console.log('=========================================');
-    console.log('🔵 PUT Request received for staff ID:', req.params.id);
-    console.log('🔵 Received data from frontend:', JSON.stringify(data, null, 2));
-    console.log('🔵 access_permission received:', data.access_permission);
-    console.log('=========================================');
-    
-    const getExistingSql = "SELECT * FROM staff WHERE id = ?";
-    const existingStaff = await new Promise((resolve, reject) => {
-      db.query(getExistingSql, [req.params.id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result[0]);
-      });
-    });
-    
-    if (!existingStaff) {
-      return res.status(404).json({ success: false, message: 'Staff not found' });
-    }
-    
-    let photoPath = existingStaff.profile_photo;
-    const photoFile = req.files?.find(f => f.fieldname === 'profile_photo');
-    if (photoFile) {
-      const staffDir = path.join(__dirname, 'uploads', 'staff', existingStaff.employee_id);
-      if (!fs.existsSync(staffDir)) fs.mkdirSync(staffDir, { recursive: true });
-      const ext = path.extname(photoFile.originalname);
-      const filename = `profile_${existingStaff.employee_id}${ext}`;
-      fs.renameSync(photoFile.path, path.join(staffDir, filename));
-      photoPath = `/uploads/staff/${existingStaff.employee_id}/${filename}`;
-    }
-
-    const updateData = {
-      first_name: data.first_name,
-      last_name: data.last_name,
-      gender: data.gender,
-      dob: data.dob,
-      blood_group: data.blood_group,
-      mobile: data.mobile,
-      email: data.email,
-      address: data.address,
-      city: data.city,
-      state_id: data.state_id,
-      district_id: data.district_id,
-      pincode: data.pincode,
-      department_id: data.department_id,
-      designation_id: data.designation_id,
-      joining_date: data.joining_date,
-      role_id: data.role_id,
-      subject_id: data.subject_id || null,
-      access_permission: data.access_permission || null,  // ✅ CRITICAL LINE
-      basic_salary: data.basic_salary || 0,
-      profile_photo: photoPath,
-      status: data.status || 'Active',
-      updated_at: currentDateTime,
-      updated_by: data.updated_by || 'admin'
-    };
-    
-    console.log('🟡 Update data being saved:', JSON.stringify(updateData, null, 2));
-    console.log('🟡 access_permission being saved:', updateData.access_permission);
-    
-    // Only update password if provided
-    if (data.password && data.password.trim() !== '') {
-      updateData.password = data.password;
-    }
-
-    await new Promise((resolve, reject) => {
-      db.query("UPDATE staff SET ? WHERE id = ?", [updateData, req.params.id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    console.log('🟢 Staff updated successfully in database');
-
-    // Staff Log
-    const logData = { 
-      school_id: existingStaff.school_id,
-      employee_id: existingStaff.employee_id,
-      registration_id: existingStaff.registration_id,
-      first_name: updateData.first_name,
-      last_name: updateData.last_name,
-      gender: updateData.gender,
-      dob: updateData.dob,
-      blood_group: updateData.blood_group,
-      mobile: updateData.mobile,
-      email: updateData.email,
-      password: updateData.password || existingStaff.password,
-      address: updateData.address,
-      city: updateData.city,
-      state_id: updateData.state_id,
-      district_id: updateData.district_id,
-      pincode: updateData.pincode,
-      department_id: updateData.department_id,
-      designation_id: updateData.designation_id,
-      joining_date: updateData.joining_date,
-      role_id: updateData.role_id,
-      subject_id: updateData.subject_id,
-      access_permission: updateData.access_permission,  // ✅ CRITICAL LINE
-      basic_salary: updateData.basic_salary,
-      profile_photo: updateData.profile_photo,
-      status: updateData.status,
-      created_at: existingStaff.created_at,
-      updated_at: currentDateTime,
-      created_by: existingStaff.created_by,
-      updated_by: data.updated_by || 'admin',
-      action: 'UPDATE'
-    };
-    
-    await new Promise((resolve, reject) => {
-      db.query("INSERT INTO staff_log SET ?", logData, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-
-    console.log('✅ Staff update completed successfully');
-    res.json({ success: true, message: 'Staff updated successfully' });
-  } catch (error) {
-    console.error('🔴 Error in PUT route:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-
-
-
-app.delete('/staff/:id', async (req, res) => {
-  try {
-    const getSql = "SELECT * FROM staff WHERE id = ?";
-    const staff = await new Promise((resolve, reject) => {
-      db.query(getSql, [req.params.id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result[0]);
-      });
-    });
-    
-    if (!staff) {
-      return res.status(404).json({ success: false, message: 'Staff not found' });
-    }
-    
-    const currentDateTime = getCurrentDateTime();
-    
-    // Insert into staff_log before delete
-    const logData = { 
-      school_id: staff.school_id,
-      employee_id: staff.employee_id,
-      registration_id: staff.registration_id,
-      first_name: staff.first_name,
-      last_name: staff.last_name,
-      gender: staff.gender,
-      dob: staff.dob,
-      blood_group: staff.blood_group,
-      mobile: staff.mobile,
-      email: staff.email,
-      password: staff.password,
-      address: staff.address,
-      city: staff.city,
-      state_id: staff.state_id,
-      district_id: staff.district_id,
-      pincode: staff.pincode,
-      department_id: staff.department_id,
-      designation_id: staff.designation_id,
-      joining_date: staff.joining_date,
-      role_id: staff.role_id,
-      basic_salary: staff.basic_salary,
-      profile_photo: staff.profile_photo,
-      status: staff.status,
-      created_at: staff.created_at,
-      updated_at: currentDateTime,
-      created_by: staff.created_by,
-      action: 'DELETE'
-    };
-    
-    await new Promise((resolve, reject) => {
-      db.query("INSERT INTO staff_log SET ?", logData, (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // Delete staff folder and files
-    const staffFolder = path.join(__dirname, 'uploads', 'staff', staff.employee_id);
-    if (fs.existsSync(staffFolder)) {
-      fs.rmSync(staffFolder, { recursive: true, force: true });
-    }
-    
-    // Delete documents
-    await new Promise((resolve, reject) => {
-      db.query("DELETE FROM staff_document WHERE employee_id = ?", [staff.employee_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    // Delete staff
-    await new Promise((resolve, reject) => {
-      db.query("DELETE FROM staff WHERE id = ?", [req.params.id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    res.json({ success: true, message: 'Staff deleted successfully' });
-  } catch (error) {
-    console.error('Error deleting staff:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-app.delete('/staff-document/:id', async (req, res) => {
-  const id = req.params.id;
-  
-  try {
-    const getSql = "SELECT document_name_url, employee_id FROM staff_document WHERE id = ?";
-    const docInfo = await new Promise((resolve, reject) => {
-      db.query(getSql, [id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result[0]);
-      });
-    });
-    
-    if (docInfo) {
-      const filePath = path.join(__dirname, docInfo.document_name_url);
-      if (fs.existsSync(filePath)) {
-        fs.unlinkSync(filePath);
-      }
-      
-      const deleteSql = "DELETE FROM staff_document WHERE id = ?";
-      await new Promise((resolve, reject) => {
-        db.query(deleteSql, [id], (err, result) => {
-          if (err) reject(err);
-          else resolve(result);
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
         });
-      });
     }
     
-    res.json({ success: true, message: 'Document deleted successfully' });
-  } catch (error) {
-    console.error('Error deleting document:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-
-app.get('/generate-staff-ids', async (req, res) => {
-  try {
-    const employee_id = await generateEmployeeId(db);
-    const registration_id = await generateStaffRegistrationId(db);
-    res.json({ success: true, data: { employee_id, registration_id } });
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
+    try {
+        const employee_id = await generateEmployeeId(db, school_id);
+        const registration_id = await generateStaffRegistrationId(db, school_id);
+        
+        console.log('✅ Generated IDs:', { employee_id, registration_id });
+        
+        res.json({ 
+            success: true, 
+            data: { 
+                employee_id, 
+                registration_id 
+            } 
+        });
+    } catch (error) {
+        console.error('❌ Error generating staff IDs:', error);
+        res.status(500).json({ 
+            success: false, 
+            error: error.message 
+        });
+    }
 });
 
 
@@ -5603,86 +8225,117 @@ app.get('/generate-staff-ids', async (req, res) => {
 // =============================================
 // GET SINGLE STAFF (With Access Permission)
 // =============================================
-app.get('/staff/:id', async (req, res) => {
-  const id = req.params.id;
-  
-  try {
-    const staffSql = `SELECT 
-        s.*,
-        d.department_name,
-        des.designation_name,
-        st.state_name,
-        dist.district_name,
-        r.role as role_name
-      FROM staff s 
-      LEFT JOIN staff_departments_master d ON s.department_id = d.department_id
-      LEFT JOIN staff_designation_master des ON s.designation_id = des.designation_id
-      LEFT JOIN master_state st ON s.state_id = st.state_id
-      LEFT JOIN master_district dist ON s.district_id = dist.district_id
-      LEFT JOIN role_master r ON s.role_id = r.role_id
-      WHERE s.id = ?`;
+
+// =============================================
+// DELETE STAFF DOCUMENT - FIXED ROUTE
+// =============================================
+app.delete('/erp/staff-document/:id', async (req, res) => {
+    const { id } = req.params;
+    const { school_id } = req.query;
     
-    const staffResult = await new Promise((resolve, reject) => {
-      db.query(staffSql, [id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
+    console.log('🗑️ Deleting staff document:', { id, school_id });
     
-    if (staffResult.length === 0) {
-      return res.status(404).json({ success: false, message: 'Staff not found' });
+    // ✅ VALIDATE school_id
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
     
-    delete staffResult[0].password;
-    
-    // Parse access_permission JSON
-    if (staffResult[0].access_permission) {
-      try {
-        staffResult[0].access_permission = JSON.parse(staffResult[0].access_permission);
-      } catch(e) {
-        staffResult[0].access_permission = [];
-      }
-    } else {
-      staffResult[0].access_permission = [];
+    // ✅ VALIDATE document id
+    if (!id) {
+        return res.status(400).json({
+            success: false,
+            message: 'Document ID is required'
+        });
     }
     
-    const docSql = "SELECT * FROM staff_document WHERE employee_id = ? ORDER BY id DESC";
-    const documents = await new Promise((resolve, reject) => {
-      db.query(docSql, [staffResult[0].employee_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
-    });
-    
-    res.json({ 
-      success: true, 
-      data: staffResult[0],
-      documents: documents 
-    });
-    
-  } catch (error) {
-    console.error('Error fetching staff:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
+    try {
+        // ✅ Check if document exists and belongs to this school
+        const checkSql = "SELECT id, employee_id, document_name_url FROM staff_document WHERE id = ? AND school_id = ?";
+        const checkResult = await new Promise((resolve, reject) => {
+            db.query(checkSql, [id, school_id], (err, result) => {
+                if (err) {
+                    console.error('❌ Check error:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+        
+        if (checkResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Document not found for this school'
+            });
+        }
+        
+        const document = checkResult[0];
+        
+        // ✅ Delete physical file from server
+        if (document.document_name_url) {
+            const filePath = path.join(__dirname, document.document_name_url);
+            console.log('📂 File path:', filePath);
+            if (fs.existsSync(filePath)) {
+                fs.unlinkSync(filePath);
+                console.log('🗑️ File deleted from server');
+            } else {
+                console.log('⚠️ File not found on server:', filePath);
+            }
+        }
+        
+        // ✅ Delete from database
+        const deleteSql = "DELETE FROM staff_document WHERE id = ? AND school_id = ?";
+        const deleteResult = await new Promise((resolve, reject) => {
+            db.query(deleteSql, [id, school_id], (err, result) => {
+                if (err) {
+                    console.error('❌ Delete error:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+        
+        console.log('✅ Document deleted successfully, ID:', id);
+        res.json({
+            success: true,
+            message: 'Document deleted successfully'
+        });
+        
+    } catch (error) {
+        console.error('❌ Error deleting document:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Failed to delete document',
+            error: error.message
+        });
+    }
 });
 
-
-
-
-// =========================
-// STAFF ATTENDANCE API - WITH UPDATE TRACKING (ONLY ONE VERSION)
-// =========================
-
-// GET staff attendance for a specific date
-app.get('/staff-attendance', (req, res) => {
-  const { date } = req.query;
+// =============================================
+// 1. GET STAFF ATTENDANCE - SCHOOL WISE
+// =============================================
+app.get('/erp/staff-attendance', (req, res) => {
+  const { date, school_id } = req.query;
   
-  let sql = "SELECT * FROM employee_attendance";
-  let params = [];
+  console.log('📊 Fetching staff attendance:', { date, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  let sql = "SELECT * FROM employee_attendance WHERE school_id = ?";
+  let params = [school_id];
   
   if (date) {
-    sql += " WHERE date = ?";
-    params = [date];
+    sql += " AND date = ?";
+    params.push(date);
   }
   
   sql += " ORDER BY id DESC";
@@ -5690,21 +8343,36 @@ app.get('/staff-attendance', (req, res) => {
   db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Error fetching attendance:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     res.json({ success: true, data: result });
   });
 });
 
-// POST save staff attendance for a date - ONLY ONE VERSION
-app.post('/staff-attendance/save', async (req, res) => {
-  const { attendance_list, date } = req.body;
+// =============================================
+// 2. SAVE STAFF ATTENDANCE - SCHOOL WISE
+// =============================================
+app.post('/erp/staff-attendance/save', async (req, res) => {
+  const { attendance_list, date, school_id } = req.body;
   const currentDateTime = getCurrentDateTime();
   
-  console.log('Received attendance save request:', { date, count: attendance_list?.length });
+  console.log('📝 Saving staff attendance:', { date, school_id, count: attendance_list?.length });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   if (!attendance_list || attendance_list.length === 0) {
-    return res.status(400).json({ success: false, message: 'No attendance data provided' });
+    return res.status(400).json({ 
+      success: false, 
+      message: 'No attendance data provided' 
+    });
   }
   
   try {
@@ -5717,66 +8385,72 @@ app.post('/staff-attendance/save', async (req, res) => {
         continue;
       }
       
-      // Check if attendance already exists
-      const checkSql = "SELECT id, attendance_status, check_in_time FROM employee_attendance WHERE employee_id = ? AND date = ?";
+      // ✅ Check if attendance already exists
+      const checkSql = `
+        SELECT id, attendance_status, check_in_time 
+        FROM employee_attendance 
+        WHERE employee_id = ? AND date = ? AND school_id = ?
+      `;
+      
       const existingRecord = await new Promise((resolve, reject) => {
-        db.query(checkSql, [record.employee_id, date], (err, result) => {
+        db.query(checkSql, [record.employee_id, date, school_id], (err, result) => {
           if (err) reject(err);
           else resolve(result[0]);
         });
       });
       
       if (existingRecord) {
-        // UPDATE existing record - preserve check-in time if already set
+        // ✅ UPDATE existing
         let check_in_time = existingRecord.check_in_time;
         let attendance_status = existingRecord.attendance_status;
         
         if (existingRecord.check_in_time && existingRecord.check_in_time !== '') {
           check_in_time = existingRecord.check_in_time;
           attendance_status = existingRecord.attendance_status;
-          console.log(`Check-in already exists for ${record.employee_id}, only updating check-out time`);
         } else {
           check_in_time = record.check_in_time || null;
           attendance_status = record.attendance_status;
-          console.log(`First time save for ${record.employee_id}, updating all fields`);
         }
         
         const updateData = {
           attendance_status: attendance_status,
           check_in_time: check_in_time,
           check_out_time: record.check_out_time || null,
-          month: record.month,
-          year: record.year,
+          month: record.month || null,
+          year: record.year || null,
           status: record.status || 'Active',
           updated_at: currentDateTime,
           updated_by: 'admin'
         };
         
         await new Promise((resolve, reject) => {
-          db.query("UPDATE employee_attendance SET ? WHERE employee_id = ? AND date = ?", 
-            [updateData, record.employee_id, date], 
+          db.query(
+            "UPDATE employee_attendance SET ? WHERE employee_id = ? AND date = ? AND school_id = ?", 
+            [updateData, record.employee_id, date, school_id], 
             (err, result) => {
               if (err) reject(err);
               else {
                 updatedCount++;
                 resolve(result);
               }
-            });
+            }
+          );
         });
-        console.log(`Updated attendance for ${record.employee_id}`);
+        console.log(`✅ Updated attendance for ${record.employee_id}`);
       } else {
-        // INSERT new record
+        // ✅ INSERT new record
         const attendance_id = await generateMasterId(db, 'employee_attendance', 'ATT', 'attendance_id');
         
         const insertData = {
           attendance_id: attendance_id,
           employee_id: record.employee_id,
-          attendance_status: record.attendance_status,
-          date: record.date,
+          attendance_status: record.attendance_status || 'present',
+          date: record.date || date,
           month: record.month || null,
           year: record.year || null,
           check_in_time: record.check_in_time || null,
           check_out_time: record.check_out_time || null,
+          school_id: school_id,  // ✅ ADD SCHOOL ID
           status: record.status || 'Active',
           created_at: currentDateTime,
           created_by: 'admin'
@@ -5791,11 +8465,11 @@ app.post('/staff-attendance/save', async (req, res) => {
             }
           });
         });
-        console.log(`Inserted new attendance for ${record.employee_id}`);
+        console.log(`✅ Inserted new attendance for ${record.employee_id}`);
       }
     }
     
-    console.log(`Summary: ${insertedCount} inserted, ${updatedCount} updated`);
+    console.log(`📊 Summary: ${insertedCount} inserted, ${updatedCount} updated`);
     res.json({ 
       success: true, 
       message: 'Attendance saved successfully', 
@@ -5803,137 +8477,34 @@ app.post('/staff-attendance/save', async (req, res) => {
       updated: updatedCount 
     });
   } catch (error) {
-    console.error('Error saving attendance:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
-
-// POST save staff attendance for a date - WITH UPDATE TRACKING
-app.post('/staff-attendance/save', async (req, res) => {
-  const { attendance_list, date } = req.body;
-  const currentDateTime = getCurrentDateTime();
-  
-  console.log('Received attendance save request:', { date, count: attendance_list?.length });
-  
-  if (!attendance_list || attendance_list.length === 0) {
-    return res.status(400).json({ success: false, message: 'No attendance data provided' });
-  }
-  
-  try {
-    let insertedCount = 0;
-    let updatedCount = 0;
-    
-    for (const record of attendance_list) {
-      if (!record.employee_id) {
-        console.error('Skipping record with null employee_id:', record);
-        continue;
-      }
-      
-      // Check if attendance already exists for this employee on this date
-      const checkSql = "SELECT id, attendance_status, check_in_time FROM employee_attendance WHERE employee_id = ? AND date = ?";
-      const existingRecord = await new Promise((resolve, reject) => {
-        db.query(checkSql, [record.employee_id, date], (err, result) => {
-          if (err) reject(err);
-          else resolve(result[0]);
-        });
-      });
-      
-      if (existingRecord) {
-        // UPDATE existing record
-        let check_in_time = existingRecord.check_in_time;
-        let attendance_status = existingRecord.attendance_status;
-        
-        // Check if check-in time is already set
-        if (existingRecord.check_in_time && existingRecord.check_in_time !== '') {
-          // Check-in time already exists, only allow check-out time update
-          // Keep existing check_in_time and attendance_status
-          check_in_time = existingRecord.check_in_time;
-          attendance_status = existingRecord.attendance_status;
-          console.log(`Check-in already exists for ${record.employee_id}, only updating check-out time`);
-        } else {
-          // First time save - allow all fields
-          check_in_time = record.check_in_time || null;
-          attendance_status = record.attendance_status;
-          console.log(`First time save for ${record.employee_id}, updating all fields`);
-        }
-        
-        const updateData = {
-          attendance_status: attendance_status,
-          check_in_time: check_in_time,
-          check_out_time: record.check_out_time || null,
-          month: record.month,
-          year: record.year,
-          status: record.status || 'Active',
-          updated_at: currentDateTime,  // ✅ This will update on every save
-          updated_by: 'admin'
-        };
-        
-        await new Promise((resolve, reject) => {
-          db.query("UPDATE employee_attendance SET ? WHERE employee_id = ? AND date = ?", 
-            [updateData, record.employee_id, date], 
-            (err, result) => {
-              if (err) reject(err);
-              else {
-                updatedCount++;
-                resolve(result);
-              }
-            });
-        });
-        console.log(`Updated attendance for ${record.employee_id}`);
-      } else {
-        // INSERT new record
-        const attendance_id = await generateMasterId(db, 'employee_attendance', 'ATT', 'attendance_id');
-        
-        const insertData = {
-          attendance_id: attendance_id,
-          employee_id: record.employee_id,
-          attendance_status: record.attendance_status,
-          date: record.date,
-          month: record.month || null,
-          year: record.year || null,
-          check_in_time: record.check_in_time || null,
-          check_out_time: record.check_out_time || null,
-          status: record.status || 'Active',
-          created_at: currentDateTime,
-          created_by: 'admin'
-        };
-        
-        await new Promise((resolve, reject) => {
-          db.query("INSERT INTO employee_attendance SET ?", insertData, (err, result) => {
-            if (err) reject(err);
-            else {
-              insertedCount++;
-              resolve(result);
-            }
-          });
-        });
-        console.log(`Inserted new attendance for ${record.employee_id}`);
-      }
-    }
-    
-    console.log(`Summary: ${insertedCount} inserted, ${updatedCount} updated`);
-    res.json({ 
-      success: true, 
-      message: 'Attendance saved successfully', 
-      inserted: insertedCount, 
-      updated: updatedCount 
+    console.error('❌ Error saving attendance:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message 
     });
-  } catch (error) {
-    console.error('Error saving attendance:', error);
-    res.status(500).json({ success: false, error: error.message });
   }
 });
 
-// =========================
-// STAFF ATTENDANCE REPORT API
-// =========================
-
-app.get('/staff-attendance-report', (req, res) => {
-  const { month, year } = req.query;
+// =============================================
+// 3. STAFF ATTENDANCE REPORT - SCHOOL WISE
+// =============================================
+app.get('/erp/staff-attendance-report', (req, res) => {
+  const { month, year, school_id } = req.query;
+  
+  console.log('📊 Generating staff attendance report:', { month, year, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   if (!month || !year) {
-    return res.status(400).json({ success: false, message: 'Month and year required' });
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Month and year are required' 
+    });
   }
   
   const sql = `
@@ -5952,65 +8523,302 @@ app.get('/staff-attendance-report', (req, res) => {
     LEFT JOIN employee_attendance ea ON s.employee_id = ea.employee_id 
       AND MONTH(ea.date) = ? 
       AND YEAR(ea.date) = ?
-    LEFT JOIN staff_departments_master sd ON s.department_id = sd.id
-    LEFT JOIN staff_designation_master sdes ON s.designation_id = sdes.id
-    WHERE s.status = 'Active'
+      AND ea.school_id = ?
+    LEFT JOIN staff_departments_master sd ON s.department_id = sd.department_id
+    LEFT JOIN staff_designation_master sdes ON s.designation_id = sdes.designation_id
+    WHERE s.school_id = ? AND s.status = 'Active'
     GROUP BY s.employee_id, s.first_name, s.last_name, sd.department_name, sdes.designation_name
     ORDER BY s.employee_id
   `;
   
-  db.query(sql, [month, year], (err, result) => {
+  db.query(sql, [month, year, school_id, school_id], (err, result) => {
     if (err) {
       console.error('Error generating report:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     res.json({ success: true, data: result });
   });
 });
 
 
+// =============================================
+// STAFF ATTENDANCE SUMMARY - WITH HOLIDAY CONDITION
+// =============================================
+app.get('/erp/staff-attendance-summary', (req, res) => {
+  const { employee_id, year, month, school_id } = req.query;
+
+  console.log('📊 ========================================');
+  console.log('📊 ATTENDANCE SUMMARY REQUEST:');
+  console.log('📊 employee_id:', employee_id);
+  console.log('📊 year:', year);
+  console.log('📊 month:', month);
+  console.log('📊 school_id:', school_id);
+  console.log('📊 ========================================');
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  if (!employee_id || !year || !month) {
+    return res.status(400).json({
+      success: false,
+      message: 'Employee ID, Year and Month are required'
+    });
+  }
+
+  // ✅ STEP 1: Get attendance from employee_attendance table
+  const attendanceSql = `
+    SELECT 
+      COUNT(CASE WHEN attendance_status = 'present' THEN 1 END) as present,
+      COUNT(CASE WHEN attendance_status = 'absent' THEN 1 END) as absent,
+      COUNT(CASE WHEN attendance_status = 'late' THEN 1 END) as late,
+      COUNT(CASE WHEN attendance_status = 'half-day' THEN 1 END) as half_day,
+      COUNT(*) as total_days
+    FROM employee_attendance
+    WHERE employee_id = ? 
+      AND YEAR(date) = ? 
+      AND MONTH(date) = ?
+      AND school_id = ?
+  `;
+
+  db.query(attendanceSql, [employee_id, year, month, school_id], (err, attendanceResult) => {
+    if (err) {
+      console.error('❌ Error fetching attendance:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+
+    const attendance = attendanceResult[0] || { 
+      present: 0, 
+      absent: 0, 
+      late: 0, 
+      half_day: 0, 
+      total_days: 0 
+    };
+
+    console.log('📊 Attendance from employee_attendance:', attendance);
+
+    // ✅ STEP 2: Get holiday data from holiday table
+    const holidaySql = `
+      SELECT 
+        holiday,
+        extra_holiday,
+        working_day,
+        total_day
+      FROM holiday 
+      WHERE employee_id = ? 
+        AND year = ? 
+        AND month = ?
+        AND school_id = ?
+    `;
+
+    db.query(holidaySql, [employee_id, year, month, school_id], (err, holidayResult) => {
+      if (err) {
+        console.error('❌ Error fetching holiday:', err);
+        return res.json({
+          success: true,
+          data: {
+            present: parseInt(attendance.present) || 0,
+            absent: parseInt(attendance.absent) || 0,
+            late: parseInt(attendance.late) || 0,
+            half_day: parseInt(attendance.half_day) || 0,
+            holiday: 0,
+            extra_holiday: 0,
+            total_holiday: 0,
+            total_days: parseInt(attendance.total_days) || 0,
+            present_including_holiday: parseInt(attendance.present) || 0,
+            holiday_working_days: 30,
+            holiday_total_days: 0,
+            holiday_applied: false,
+            threshold_days: 15
+          }
+        });
+      }
+
+      const holidayData = holidayResult[0] || { 
+        holiday: 0, 
+        extra_holiday: 0, 
+        working_day: 30,
+        total_day: 0 
+      };
+
+      // ✅ Holiday count = Official Holiday + Extra Holiday
+      const officialHoliday = parseInt(holidayData.holiday) || 0;
+      const extraHoliday = parseInt(holidayData.extra_holiday) || 0;
+      const totalHoliday = officialHoliday + extraHoliday;
+      
+      // ✅ Actual Present Days (from attendance)
+      const actualPresent = parseInt(attendance.present) || 0;
+      
+      // ✅ ✅ ✅ CRITICAL: Working Days from holiday table (NOT hardcoded)
+      const workingDays = parseInt(holidayData.working_day) || 30;
+      
+      // ✅ Threshold = Working Days / 2
+      const thresholdDays = Math.ceil(workingDays / 2);
+      
+      // ✅ Holiday apply hoga only if Present Days >= (Working Days / 2)
+      let finalHolidayCount = 0;
+      let holidayApplied = false;
+      
+      if (actualPresent >= thresholdDays) {
+        finalHolidayCount = totalHoliday;
+        holidayApplied = true;
+        console.log(`✅ Holiday Applied: Present (${actualPresent}) >= Threshold (${thresholdDays})`);
+      } else {
+        finalHolidayCount = 0;
+        holidayApplied = false;
+        console.log(`❌ Holiday NOT Applied: Present (${actualPresent}) < Threshold (${thresholdDays})`);
+      }
+      
+      // ✅ Present including holiday (for salary calculation)
+      const presentIncludingHoliday = actualPresent + finalHolidayCount;
+
+      console.log('📊 ========================================');
+      console.log('📊 HOLIDAY TABLE DATA:');
+      console.log('📊 Official Holiday:', officialHoliday);
+      console.log('📊 Extra Holiday:', extraHoliday);
+      console.log('📊 Total Holiday:', totalHoliday);
+      console.log('📊 Working Days (from holiday table):', workingDays);
+      console.log('📊 Total Days:', holidayData.total_day);
+      console.log('📊 ========================================');
+      console.log('📊 CONDITION CHECK:');
+      console.log('📊 Working Days:', workingDays);
+      console.log('📊 Threshold (Working Days / 2):', thresholdDays);
+      console.log('📊 Actual Present:', actualPresent);
+      console.log('📊 Present >= Threshold ?', actualPresent >= thresholdDays ? '✅ YES' : '❌ NO');
+      console.log('📊 ========================================');
+      console.log('📊 FINAL RESULT:');
+      console.log('📊 Holiday Applied:', holidayApplied ? '✅ YES' : '❌ NO');
+      console.log('📊 Final Holiday Count:', finalHolidayCount);
+      console.log('📊 Present + Holiday:', presentIncludingHoliday);
+      console.log('📊 ========================================');
+
+      res.json({
+        success: true,
+        data: {
+          // ✅ Actual attendance data (for display)
+          present: actualPresent,
+          absent: parseInt(attendance.absent) || 0,
+          late: parseInt(attendance.late) || 0,
+          half_day: parseInt(attendance.half_day) || 0,
+          
+          // ✅ Holiday data
+          holiday: officialHoliday,
+          extra_holiday: extraHoliday,
+          total_holiday: finalHolidayCount,
+          holiday_applied: holidayApplied,
+          
+          // ✅ Total days
+          total_days: parseInt(attendance.total_days) || 0,
+          
+          // ✅ For salary calculation (Present + Holiday)
+          present_including_holiday: presentIncludingHoliday,
+          
+          // ✅ From holiday table (NOT hardcoded)
+          holiday_working_days: workingDays,
+          holiday_total_days: parseInt(holidayData.total_day) || 0,
+          threshold_days: thresholdDays
+        }
+      });
+    });
+  });
+});
 
 
-// =========================
-// COMPLETE STAFF HOLIDAY API WITH JSON FORMAT
-// =========================
 
-// GET all holiday records with employee names
-app.get('/staff-holidays', (req, res) => {
+console.log('✅ Staff Attendance APIs with School ID loaded');
+
+
+
+// =============================================
+// GET ALL HOLIDAYS - SCHOOL WISE (FIXED - NO DUPLICATE)
+// =============================================
+app.get('/erp/staff-holidays', (req, res) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Use DISTINCT to prevent duplicates
   const sql = `
-    SELECT h.*, CONCAT(s.first_name, ' ', s.last_name) as employee_name 
+    SELECT DISTINCT 
+      h.id,
+      h.employee_id,
+      h.school_id,
+      h.year,
+      h.month,
+      h.working_day,
+      h.holiday,
+      h.extra_holiday,
+      h.total_day,
+      h.status,
+      h.created_at,
+      h.updated_at,
+      h.working_day_name,
+      h.update_by,
+      h.created_by,
+      CONCAT(s.first_name, ' ', s.last_name) as employee_name
     FROM holiday h
-    LEFT JOIN staff s ON h.employee_id = s.employee_id
+    LEFT JOIN staff s ON h.employee_id = s.employee_id AND h.school_id = s.school_id
+    WHERE h.school_id = ?
     ORDER BY h.year DESC, h.month DESC, h.id DESC
   `;
   
-  db.query(sql, (err, result) => {
+  db.query(sql, [school_id], (err, result) => {
     if (err) {
       console.error('Error fetching holidays:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     
     const parsedResult = result.map(record => {
+      let workingDayNames = [];
       if (record.working_day_name) {
         try {
-          record.working_day_names = JSON.parse(record.working_day_name);
+          workingDayNames = JSON.parse(record.working_day_name);
         } catch(e) {
-          record.working_day_names = record.working_day_name;
+          workingDayNames = [];
         }
       }
-      return record;
+      return {
+        ...record,
+        working_day_names: workingDayNames
+      };
     });
     
     res.json({ success: true, data: parsedResult });
   });
 });
-
 // GET holiday data by employee, year, month
-app.get('/staff-holiday', (req, res) => {
-  const { employee_id, year, month } = req.query;
+// =============================================
+// GET SINGLE HOLIDAY - SCHOOL WISE
+// =============================================
+app.get('/erp/staff-holiday', (req, res) => {
+  const { employee_id, year, month, school_id } = req.query;
   
-  let sql = "SELECT * FROM holiday WHERE 1=1";
-  let params = [];
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  let sql = "SELECT * FROM holiday WHERE school_id = ?";
+  let params = [school_id];
   
   if (employee_id) {
     sql += " AND employee_id = ?";
@@ -6030,7 +8838,10 @@ app.get('/staff-holiday', (req, res) => {
   db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Error fetching holiday:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     
     if (result[0] && result[0].working_day_name) {
@@ -6045,8 +8856,9 @@ app.get('/staff-holiday', (req, res) => {
   });
 });
 
-// POST - Create or Update holiday record
-app.post('/staff-holiday/save', async (req, res) => {
+// SAVE HOLIDAY - FIXED (Removed updated_by)
+// =============================================
+app.post('/erp/staff-holiday/save', async (req, res) => {
   const {
     id,
     employee_id,
@@ -6056,16 +8868,30 @@ app.post('/staff-holiday/save', async (req, res) => {
     holiday,
     extra_holiday,
     total_day,
-    working_day_names
+    working_day_names,
+    school_id
   } = req.body;
-  
+
   const currentDateTime = getCurrentDateTime();
-  
+
+  console.log('📝 Saving holiday data:', { employee_id, year, month, school_id, id });
+
   if (!employee_id) {
-    return res.status(400).json({ success: false, message: 'Employee ID required' });
+    return res.status(400).json({
+      success: false,
+      message: 'Employee ID required'
+    });
   }
-  
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
   try {
+    // ✅ CONVERT working_day_names to JSON string
     let workingDayNameJSON = null;
     if (working_day_names && Array.isArray(working_day_names)) {
       workingDayNameJSON = JSON.stringify(working_day_names);
@@ -6074,128 +8900,212 @@ app.post('/staff-holiday/save', async (req, res) => {
     } else {
       workingDayNameJSON = JSON.stringify([]);
     }
-    
+
+    // ✅ Ensure all values are proper numbers
+    const finalWorkingDay = parseInt(working_day) || 0;
+    const finalHoliday = parseInt(holiday) || 0;
+    const finalExtraHoliday = parseInt(extra_holiday) || 0;
+    const finalTotalDay = parseInt(total_day) || 0;
+
+    console.log('📊 Cleaned Data:', { finalWorkingDay, finalHoliday, finalExtraHoliday, finalTotalDay });
+
+    // ✅ CHECK IF RECORD EXISTS BY ID
     if (id) {
-      const updateData = {
-        working_day: working_day || 0,
-        holiday: holiday || 0,
-        extra_holiday: extra_holiday || 0,
-        total_day: total_day || 0,
-        working_day_name: workingDayNameJSON,
-        updated_at: currentDateTime,
-        update_by: 'admin'
-      };
-      
-      await new Promise((resolve, reject) => {
-        db.query("UPDATE holiday SET ? WHERE id = ?", [updateData, id], (err, result) => {
-          if (err) reject(err);
-          else resolve(result);
-        });
-      });
-      
-      res.json({ success: true, message: 'Holiday settings updated successfully' });
-    } else {
-      const checkSql = "SELECT id FROM holiday WHERE employee_id = ? AND year = ? AND month = ?";
+      const checkSql = "SELECT id FROM holiday WHERE id = ? AND school_id = ?";
       const existing = await new Promise((resolve, reject) => {
-        db.query(checkSql, [employee_id, year, month], (err, result) => {
+        db.query(checkSql, [id, school_id], (err, result) => {
           if (err) reject(err);
           else resolve(result[0]);
         });
       });
-      
+
       if (existing) {
+        // ✅ ✅ ✅ FIXED: Removed updated_by (use update_by if needed)
         const updateData = {
-          working_day: working_day || 0,
-          holiday: holiday || 0,
-          extra_holiday: extra_holiday || 0,
-          total_day: total_day || 0,
-          working_day_name: workingDayNameJSON,
-          updated_at: currentDateTime,
-          update_by: 'admin'
-        };
-        
-        await new Promise((resolve, reject) => {
-          db.query("UPDATE holiday SET ? WHERE id = ?", [updateData, existing.id], (err, result) => {
-            if (err) reject(err);
-            else resolve(result);
-          });
-        });
-        
-        res.json({ success: true, message: 'Holiday settings updated successfully' });
-      } else {
-        const insertData = {
           employee_id: employee_id,
           year: year,
           month: month,
-          working_day: working_day || 0,
-          holiday: holiday || 0,
-          extra_holiday: extra_holiday || 0,
-          total_day: total_day || 0,
+          working_day: finalWorkingDay,
+          holiday: finalHoliday,
+          extra_holiday: finalExtraHoliday,
+          total_day: finalTotalDay,
           working_day_name: workingDayNameJSON,
-          created_at: currentDateTime,
-          created_by: 'admin'
+          school_id: school_id,
+          updated_at: currentDateTime,
+          update_by: 'admin'  // ✅ Database mein column name 'update_by' hai
         };
-        
+
         await new Promise((resolve, reject) => {
-          db.query("INSERT INTO holiday SET ?", insertData, (err, result) => {
-            if (err) reject(err);
-            else resolve(result);
-          });
+          db.query(
+            "UPDATE holiday SET ? WHERE id = ? AND school_id = ?",
+            [updateData, id, school_id],
+            (err, result) => {
+              if (err) {
+                console.error('❌ Update error:', err);
+                reject(err);
+              } else {
+                console.log('✅ Holiday updated, ID:', id);
+                resolve(result);
+              }
+            }
+          );
         });
-        
-        res.json({ success: true, message: 'Holiday settings saved successfully' });
+
+        return res.json({
+          success: true,
+          message: 'Holiday settings updated successfully',
+          data: { id: id, action: 'updated' }
+        });
       }
     }
+
+    // ✅ CHECK BY employee_id, year, month
+    const checkSql2 = "SELECT id FROM holiday WHERE employee_id = ? AND year = ? AND month = ? AND school_id = ?";
+    const existing2 = await new Promise((resolve, reject) => {
+      db.query(checkSql2, [employee_id, year, month, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    if (existing2) {
+      const updateData = {
+        employee_id: employee_id,
+        year: year,
+        month: month,
+        working_day: finalWorkingDay,
+        holiday: finalHoliday,
+        extra_holiday: finalExtraHoliday,
+        total_day: finalTotalDay,
+        working_day_name: workingDayNameJSON,
+        school_id: school_id,
+        updated_at: currentDateTime,
+        update_by: 'admin'  // ✅ Database mein column name 'update_by' hai
+      };
+
+      await new Promise((resolve, reject) => {
+        db.query(
+          "UPDATE holiday SET ? WHERE id = ? AND school_id = ?",
+          [updateData, existing2.id, school_id],
+          (err, result) => {
+            if (err) {
+              console.error('❌ Update error:', err);
+              reject(err);
+            } else {
+              console.log('✅ Holiday updated, ID:', existing2.id);
+              resolve(result);
+            }
+          }
+        );
+      });
+
+      return res.json({
+        success: true,
+        message: 'Holiday settings updated successfully',
+        data: { id: existing2.id, action: 'updated' }
+      });
+    }
+
+    // ✅ INSERT NEW RECORD
+    const insertData = {
+      employee_id: employee_id,
+      year: year,
+      month: month,
+      working_day: finalWorkingDay,
+      holiday: finalHoliday,
+      extra_holiday: finalExtraHoliday,
+      total_day: finalTotalDay,
+      working_day_name: workingDayNameJSON,
+      school_id: school_id,
+      created_at: currentDateTime,
+      created_by: 'admin'
+    };
+
+    const insertResult = await new Promise((resolve, reject) => {
+      db.query("INSERT INTO holiday SET ?", insertData, (err, result) => {
+        if (err) {
+          console.error('❌ Insert error:', err);
+          reject(err);
+        } else {
+          console.log('✅ New holiday inserted, ID:', result.insertId);
+          resolve(result);
+        }
+      });
+    });
+
+    res.json({
+      success: true,
+      message: 'Holiday settings saved successfully',
+      data: { id: insertResult.insertId, action: 'inserted' }
+    });
+
   } catch (error) {
-    console.error('Error saving holiday:', error);
-    res.status(500).json({ success: false, error: error.message });
+    console.error('❌ Error saving holiday:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message,
+      stack: error.stack
+    });
   }
 });
-
 // DELETE holiday record
-app.delete('/staff-holiday/:id', (req, res) => {
+// =============================================
+// DELETE HOLIDAY - SCHOOL WISE
+// =============================================
+app.delete('/erp/staff-holiday/:id', (req, res) => {
   const { id } = req.params;
+  const { school_id } = req.query;
   
-  const sql = "DELETE FROM holiday WHERE id = ?";
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
-  db.query(sql, [id], (err, result) => {
+  // ✅ CHECK IF EXISTS WITH SCHOOL ID
+  const checkSql = "SELECT id FROM holiday WHERE id = ? AND school_id = ?";
+  
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Error deleting holiday:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('Error checking holiday:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     
-    res.json({ success: true, message: 'Holiday record deleted successfully' });
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Holiday record not found for this school' 
+      });
+    }
+    
+    // ✅ DELETE WITH SCHOOL ID
+    const deleteSql = "DELETE FROM holiday WHERE id = ? AND school_id = ?";
+    
+    db.query(deleteSql, [id, school_id], (err, result) => {
+      if (err) {
+        console.error('Error deleting holiday:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      res.json({ 
+        success: true, 
+        message: 'Holiday record deleted successfully' 
+      });
+    });
   });
 });
-
-
 
 // =========================
 // STAFF ATTENDANCE SUMMARY API
 // =========================
-app.get('/staff-attendance-summary', (req, res) => {
-  const { employee_id, year, month } = req.query;
-  
-  const sql = `
-    SELECT 
-      COUNT(CASE WHEN attendance_status = 'present' THEN 1 END) as present,
-      COUNT(CASE WHEN attendance_status = 'absent' THEN 1 END) as absent,
-      COUNT(CASE WHEN attendance_status = 'late' THEN 1 END) as late,
-      COUNT(CASE WHEN attendance_status = 'half-day' THEN 1 END) as half_day
-    FROM employee_attendance
-    WHERE employee_id = ? 
-      AND YEAR(date) = ? 
-      AND MONTH(date) = ?
-  `;
-  
-  db.query(sql, [employee_id, year, month], (err, result) => {
-    if (err) {
-      console.error('Error fetching attendance summary:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    res.json({ success: true, data: result[0] });
-  });
-});
+
 
 // =========================
 // STAFF SALARY CRUD API
@@ -6206,41 +9116,69 @@ app.get('/staff-attendance-summary', (req, res) => {
 // STAFF SALARY CRUD API - UPDATED WITH ADVANCE DEDUCTION
 // =========================
 
-// GET all salary records
-app.get('/staff-salaries', (req, res) => {
+// =============================================
+// STAFF SALARY APIs - WITH SCHOOL ID
+// =============================================
+
+// GET all salaries - SCHOOL WISE
+app.get('/erp/staff-salaries', (req, res) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
   const sql = `
-    SELECT s.*, CONCAT(st.first_name, ' ', st.last_name) as employee_name
+    SELECT s.*, 
+           CONCAT(st.first_name, ' ', st.last_name) as employee_name
     FROM employee_salary s
     LEFT JOIN staff st ON s.employee_id = st.employee_id
+    WHERE s.school_id = ?
     ORDER BY s.year DESC, s.month DESC, s.id DESC
   `;
   
-  db.query(sql, (err, result) => {
+  db.query(sql, [school_id], (err, result) => {
     if (err) {
       console.error('Error fetching salaries:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     res.json({ success: true, data: result });
   });
 });
 
-// GET single salary record
-app.get('/staff-salary', (req, res) => {
-  const { employee_id, year, month } = req.query;
+// GET single salary - SCHOOL WISE
+app.get('/erp/staff-salary', (req, res) => {
+  const { employee_id, year, month, school_id } = req.query;
   
-  const sql = "SELECT * FROM employee_salary WHERE employee_id = ? AND year = ? AND month = ?";
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
-  db.query(sql, [employee_id, year, month], (err, result) => {
+  const sql = "SELECT * FROM employee_salary WHERE employee_id = ? AND year = ? AND month = ? AND school_id = ?";
+  
+  db.query(sql, [employee_id, year, month, school_id], (err, result) => {
     if (err) {
       console.error('Error fetching salary:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     res.json({ success: true, data: result[0] });
   });
 });
 
-// POST - Save salary record (UPDATED with advance fields)
-app.post('/staff-salary/save', async (req, res) => {
+// POST - Save salary - SCHOOL WISE
+app.post('/erp/staff-salary/save', async (req, res) => {
   const {
     id,
     employee_id,
@@ -6261,138 +9199,168 @@ app.post('/staff-salary/save', async (req, res) => {
     extra_holidays,
     per_day_salary,
     total_salary,
-    advance_deducted,  // ✅ NEW FIELD
-    net_payable,       // ✅ NEW FIELD
-    remarks
+    remarks,
+    school_id  // ✅ ADD THIS
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
-  const salary_id = await generateMasterId(db, 'employee_salary', 'SAL', 'salary_id');
   
-  if (id) {
-    // Update existing
-    const updateData = {
-      basic_salary: basic_salary || 0,
-      incentive: incentive || 0,
-      overtime: overtime || 0,
-      hra: hra || 0,
-      ca: ca || 0,
-      mda: mda || 0,
-      total_days: total_days || 0,
-      working_days: working_days || 0,
-      present_days: present_days || 0,
-      absent_days: absent_days || 0,
-      half_days: half_days || 0,
-      official_holidays: official_holidays || 0,
-      extra_holidays: extra_holidays || 0,
-      per_day_salary: per_day_salary || 0,
-      total_salary: total_salary || 0,
-      advance_deducted: advance_deducted || 0,  // ✅ NEW
-      net_payable: net_payable || total_salary || 0,  // ✅ NEW
-      remarks: remarks || null,
-      updated_at: currentDateTime,
-      updated_by: 'admin'
-    };
-    
-    db.query("UPDATE employee_salary SET ? WHERE id = ?", [updateData, id], (err) => {
-      if (err) {
-        console.error('Error updating salary:', err);
-        return res.status(500).json({ success: false, error: err.message });
-      }
-      res.json({ success: true, message: 'Salary updated successfully' });
+  if (!employee_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Employee ID required' 
     });
-  } else {
+  }
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  try {
     // Check if exists
-    const checkSql = "SELECT id FROM employee_salary WHERE employee_id = ? AND year = ? AND month = ?";
-    db.query(checkSql, [employee_id, year, month], (err, result) => {
-      if (err) {
-        return res.status(500).json({ success: false, error: err.message });
-      }
+    const checkSql = "SELECT id FROM employee_salary WHERE employee_id = ? AND year = ? AND month = ? AND school_id = ?";
+    const existing = await new Promise((resolve, reject) => {
+      db.query(checkSql, [employee_id, year, month, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+    
+    if (id || existing) {
+      const updateId = id || existing.id;
       
-      if (result.length > 0) {
-        // Update existing
-        const updateData = {
-          basic_salary: basic_salary || 0,
-          incentive: incentive || 0,
-          overtime: overtime || 0,
-          hra: hra || 0,
-          ca: ca || 0,
-          mda: mda || 0,
-          total_days: total_days || 0,
-          working_days: working_days || 0,
-          present_days: present_days || 0,
-          absent_days: absent_days || 0,
-          half_days: half_days || 0,
-          official_holidays: official_holidays || 0,
-          extra_holidays: extra_holidays || 0,
-          per_day_salary: per_day_salary || 0,
-          total_salary: total_salary || 0,
-          advance_deducted: advance_deducted || 0,  // ✅ NEW
-          net_payable: net_payable || total_salary || 0,  // ✅ NEW
-          remarks: remarks || null,
-          updated_at: currentDateTime,
-          updated_by: 'admin'
-        };
-        
-        db.query("UPDATE employee_salary SET ? WHERE id = ?", [updateData, result[0].id], (err) => {
-          if (err) {
-            console.error('Error updating salary:', err);
-            return res.status(500).json({ success: false, error: err.message });
-          }
-          res.json({ success: true, message: 'Salary updated successfully' });
-        });
-      } else {
-        // Insert new
-        const insertData = {
-          salary_id: salary_id,
-          employee_id: employee_id,
-          year: year,
-          month: month,
-          basic_salary: basic_salary || 0,
-          incentive: incentive || 0,
-          overtime: overtime || 0,
-          hra: hra || 0,
-          ca: ca || 0,
-          mda: mda || 0,
-          total_days: total_days || 0,
-          working_days: working_days || 0,
-          present_days: present_days || 0,
-          absent_days: absent_days || 0,
-          half_days: half_days || 0,
-          official_holidays: official_holidays || 0,
-          extra_holidays: extra_holidays || 0,
-          per_day_salary: per_day_salary || 0,
-          total_salary: total_salary || 0,
-          advance_deducted: advance_deducted || 0,  // ✅ NEW
-          net_payable: net_payable || total_salary || 0,  // ✅ NEW
-          remarks: remarks || null,
-          status: 'Active',
-          created_at: currentDateTime,
-          created_by: 'admin'
-        };
-        
+      const updateData = {
+        basic_salary: basic_salary || 0,
+        incentive: incentive || 0,
+        overtime: overtime || 0,
+        hra: hra || 0,
+        ca: ca || 0,
+        mda: mda || 0,
+        total_days: total_days || 0,
+        working_days: working_days || 30,
+        present_days: present_days || 0,
+        absent_days: absent_days || 0,
+        half_days: half_days || 0,
+        official_holidays: official_holidays || 0,
+        extra_holidays: extra_holidays || 0,
+        per_day_salary: per_day_salary || 0,
+        total_salary: total_salary || 0,
+        remarks: remarks || null,
+        updated_at: currentDateTime,
+        updated_by: 'admin'
+      };
+      
+      await new Promise((resolve, reject) => {
+        db.query("UPDATE employee_salary SET ? WHERE id = ? AND school_id = ?", 
+          [updateData, updateId, school_id], 
+          (err, result) => {
+            if (err) reject(err);
+            else resolve(result);
+          });
+      });
+      
+      res.json({ 
+        success: true, 
+        message: 'Salary updated successfully' 
+      });
+    } else {
+      // Insert new
+      const salary_id = await generateMasterId(db, 'employee_salary', 'SAL', 'salary_id');
+      
+      const insertData = {
+        salary_id: salary_id,
+        employee_id: employee_id,
+        year: year,
+        month: month,
+        basic_salary: basic_salary || 0,
+        incentive: incentive || 0,
+        overtime: overtime || 0,
+        hra: hra || 0,
+        ca: ca || 0,
+        mda: mda || 0,
+        total_days: total_days || 0,
+        working_days: working_days || 30,
+        present_days: present_days || 0,
+        absent_days: absent_days || 0,
+        half_days: half_days || 0,
+        official_holidays: official_holidays || 0,
+        extra_holidays: extra_holidays || 0,
+        per_day_salary: per_day_salary || 0,
+        total_salary: total_salary || 0,
+        remarks: remarks || null,
+        school_id: school_id,  // ✅ ADD SCHOOL ID
+        status: 'Active',
+        created_at: currentDateTime,
+        created_by: 'admin'
+      };
+      
+      await new Promise((resolve, reject) => {
         db.query("INSERT INTO employee_salary SET ?", insertData, (err, result) => {
-          if (err) {
-            console.error('Error inserting salary:', err);
-            return res.status(500).json({ success: false, error: err.message });
-          }
-          res.json({ success: true, message: 'Salary saved successfully', data: { id: result.insertId } });
+          if (err) reject(err);
+          else resolve(result);
         });
-      }
+      });
+      
+      res.json({ 
+        success: true, 
+        message: 'Salary saved successfully' 
+      });
+    }
+  } catch (error) {
+    console.error('Error saving salary:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message 
     });
   }
 });
 
-// DELETE salary record
-app.delete('/staff-salary/:id', (req, res) => {
+// DELETE salary - SCHOOL WISE
+app.delete('/erp/staff-salary/:id', (req, res) => {
   const { id } = req.params;
+  const { school_id } = req.query;
   
-  db.query("DELETE FROM employee_salary WHERE id = ?", [id], (err) => {
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const checkSql = "SELECT id FROM employee_salary WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Error deleting salary:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('Error checking salary:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    res.json({ success: true, message: 'Salary record deleted successfully' });
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Salary record not found for this school' 
+      });
+    }
+    
+    const deleteSql = "DELETE FROM employee_salary WHERE id = ? AND school_id = ?";
+    db.query(deleteSql, [id, school_id], (err) => {
+      if (err) {
+        console.error('Error deleting salary:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      res.json({ 
+        success: true, 
+        message: 'Salary record deleted successfully' 
+      });
+    });
   });
 });
 
@@ -6401,66 +9369,59 @@ app.delete('/staff-salary/:id', (req, res) => {
 // STAFF PAYMENTS API - COMPLETE
 // =========================
 
-// GET all staff payments (with optional employee_id filter)
-app.get('/staff-payments', (req, res) => {
-  const { employee_id } = req.query;
+// =============================================
+// STAFF PAYMENT APIs - WITH SCHOOL ID
+// =============================================
+
+// GET all payments - SCHOOL WISE
+app.get('/erp/staff-payments', (req, res) => {
+  const { school_id } = req.query;
   
-  let sql = `
-    SELECT * FROM staff_payment 
-    WHERE status = 'active' OR status IS NULL
-  `;
-  let params = [];
-  
-  if (employee_id) {
-    sql += ` AND employee_id = ?`;
-    params.push(employee_id);
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
   }
   
-  sql += ` ORDER BY id DESC`;
+  const sql = `
+    SELECT DISTINCT
+      sp.*,
+      CONCAT(s.first_name, ' ', s.last_name) as employee_name
+    FROM staff_payment sp
+    LEFT JOIN staff s ON sp.employee_id = s.employee_id AND sp.school_id = s.school_id
+    WHERE sp.school_id = ?
+    ORDER BY sp.id DESC
+  `;
   
-  db.query(sql, params, (err, result) => {
+  db.query(sql, [school_id], (err, result) => {
     if (err) {
-      console.error('Error fetching staff payments:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('Error fetching payments:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     res.json({ success: true, data: result });
   });
 });
 
-// GET single payment by ID
-app.get('/staff-payments/:id', (req, res) => {
-  const { id } = req.params;
-  
-  const sql = "SELECT * FROM staff_payment WHERE id = ?";
-  
-  db.query(sql, [id], (err, result) => {
-    if (err) {
-      console.error('Error fetching payment:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    if (result.length === 0) {
-      return res.status(404).json({ success: false, message: 'Payment not found' });
-    }
-    res.json({ success: true, data: result[0] });
-  });
-});
-
-// POST - Create new staff payment
-app.post('/staff-payments', async (req, res) => {
-  const {
-    payment_id,
-    employee_id,
-    amount,
-    advance,
-    mode_of_payment,
-    remarks,
-    payment_date,
-    transaction_id,
-    created_by,
-    status
+// POST - Create payment - SCHOOL WISE
+app.post('/erp/staff-payments', async (req, res) => {
+  const { 
+    payment_id, employee_id, amount, advance, mode_of_payment, 
+    remarks, payment_date, transaction_id, created_by, status,
+    school_id
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   if (!employee_id || !amount || !mode_of_payment) {
     return res.status(400).json({ 
@@ -6472,18 +9433,22 @@ app.post('/staff-payments', async (req, res) => {
   const query = `
     INSERT INTO staff_payment 
     (payment_id, employee_id, amount, advance, mode_of_payment, remarks, 
-     payment_date, transaction_id, created_by, created_at, status) 
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+     payment_date, transaction_id, created_by, created_at, status, school_id) 
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)
   `;
   
   db.query(query, [
     payment_id, employee_id, amount, advance || 0, mode_of_payment, 
     remarks || null, payment_date || currentDateTime.split(' ')[0], 
-    transaction_id || null, created_by || 'admin', status || 'active'
+    transaction_id || null, created_by || 'admin', status || 'active',
+    school_id
   ], (err, result) => {
     if (err) {
       console.error('Error creating payment:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     res.json({ 
       success: true, 
@@ -6493,95 +9458,576 @@ app.post('/staff-payments', async (req, res) => {
   });
 });
 
-// PUT - Update payment
-app.put('/staff-payments/:id', (req, res) => {
+// PUT - Update payment - SCHOOL WISE
+app.put('/erp/staff-payments/:id', (req, res) => {
   const { id } = req.params;
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
   const {
-    payment_id,
-    employee_id,
-    amount,
-    advance,
-    mode_of_payment,
-    remarks,
-    payment_date,
-    transaction_id,
-    updated_by,
-    status
+    payment_id, employee_id, amount, advance, mode_of_payment,
+    remarks, payment_date, transaction_id, updated_by, status
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
   
-  const query = `
-    UPDATE staff_payment SET 
-      payment_id = ?, 
-      employee_id = ?, 
-      amount = ?, 
-      advance = ?, 
-      mode_of_payment = ?, 
-      remarks = ?, 
-      payment_date = ?, 
-      transaction_id = ?, 
-      updated_by = ?, 
-      updated_at = NOW(), 
-      status = ?
-    WHERE id = ?
-  `;
-  
-  db.query(query, [
-    payment_id, employee_id, amount, advance || 0, mode_of_payment, 
-    remarks || null, payment_date, transaction_id || null, 
-    updated_by || 'admin', status || 'active', id
-  ], (err, result) => {
+  // Check if payment exists
+  const checkSql = "SELECT id FROM staff_payment WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Error updating payment:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('Error checking payment:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Payment not found' });
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Payment not found for this school' 
+      });
     }
-    res.json({ success: true, message: 'Payment updated successfully' });
+    
+    const query = `
+      UPDATE staff_payment SET 
+        payment_id = ?, 
+        employee_id = ?, 
+        amount = ?, 
+        advance = ?, 
+        mode_of_payment = ?, 
+        remarks = ?, 
+        payment_date = ?, 
+        transaction_id = ?, 
+        updated_by = ?, 
+        updated_at = NOW(), 
+        status = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(query, [
+      payment_id, employee_id, amount, advance || 0, mode_of_payment, 
+      remarks || null, payment_date, transaction_id || null, 
+      updated_by || 'admin', status || 'active', id, school_id
+    ], (err, result) => {
+      if (err) {
+        console.error('Error updating payment:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      res.json({ 
+        success: true, 
+        message: 'Payment updated successfully' 
+      });
+    });
   });
 });
 
-// DELETE payment
-app.delete('/staff-payments/:id', (req, res) => {
+// DELETE - Delete payment - SCHOOL WISE
+app.delete('/erp/staff-payments/:id', (req, res) => {
   const { id } = req.params;
+  const { school_id } = req.query;
   
-  const query = "DELETE FROM staff_payment WHERE id = ?";
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
-  db.query(query, [id], (err, result) => {
+  const checkSql = "SELECT id FROM staff_payment WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Error deleting payment:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('Error checking payment:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Payment not found' });
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Payment not found for this school' 
+      });
     }
-    res.json({ success: true, message: 'Payment deleted successfully' });
+    
+    const query = "DELETE FROM staff_payment WHERE id = ? AND school_id = ?";
+    db.query(query, [id, school_id], (err, result) => {
+      if (err) {
+        console.error('Error deleting payment:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      res.json({ 
+        success: true, 
+        message: 'Payment deleted successfully' 
+      });
+    });
   });
 });
 
 // =============================================
-// STAFF SALARY VS PAYMENT REPORT API
+// SAVE BULK MONTHS PAYMENT - WITH PARTIAL PAYMENT SUPPORT
 // =============================================
+app.post('/erp/save-bulk-months-payment', async (req, res) => {
+  const { 
+    student_id, class_id, section_id, session_id, school_id,
+    months, total_amount, total_original_amount,
+    discount_amount, discount_type, discount_percentage,
+    late_fine_amount, advance_from_previous,
+    advance_amount, due_amount,
+    payment_date, payment_method,
+    receipt_number, transaction_id, remarks, created_by,
+    selected_fees
+  } = req.body;
+
+  const currentDateTime = getCurrentDateTime();
+  const year = new Date().getFullYear();
+  const finalReceiptNumber = receipt_number || `RCPT${Date.now()}`;
+
+  console.log('📊 Bulk Months Payment Request:');
+  console.log('  Student:', student_id);
+  console.log('  Months:', months);
+  console.log('  Total Amount:', total_amount);
+  console.log('  Total Original Amount:', total_original_amount);
+  console.log('  Advance From Previous:', advance_from_previous);
+  console.log('  Due Amount:', due_amount);
+  console.log('  Receipt Number:', finalReceiptNumber);
+  console.log('  School:', school_id);
+
+  if (!student_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Student ID is required' 
+    });
+  }
+
+  if (!months || months.length === 0) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'At least one month is required' 
+    });
+  }
+
+  if (!payment_method) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Payment method is required' 
+    });
+  }
+
+  if (!total_amount || total_amount <= 0) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Valid payment amount is required' 
+    });
+  }
+
+  try {
+    let totalFee = 0;
+    let paymentsRecorded = [];
+
+    const feeSql = `
+      SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+      FROM master_fee_structure 
+      WHERE class_id = ? AND school_id = ? AND status = 'Active'
+    `;
+
+    const feeResult = await new Promise((resolve, reject) => {
+      db.query(feeSql, [class_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    const regularFee = parseFloat(feeResult?.total || 0);
+    console.log('💰 Regular Fee per month:', regularFee);
+
+    for (let i = 0; i < months.length; i++) {
+      const month = months[i];
+      
+      const addOnSql = `
+        SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+        FROM master_add_on_fee 
+        WHERE class_id = ? AND month = ? AND school_id = ? AND status = 'Active'
+      `;
+
+      const addOnResult = await new Promise((resolve, reject) => {
+        db.query(addOnSql, [class_id, month, school_id], (err, result) => {
+          if (err) reject(err);
+          else resolve(result[0]);
+        });
+      });
+
+      const addOnFee = parseFloat(addOnResult?.total || 0);
+
+      let transportFee = 0;
+      const transportSql = `
+        SELECT sd.distance_range, tf.amount 
+        FROM student_details sd
+        LEFT JOIN transport_fee_master tf ON sd.distance_range = tf.distance_range 
+          AND tf.school_id = sd.school_id AND tf.status = 'Active'
+        WHERE sd.student_id = ? AND sd.school_id = ? AND sd.transport_required = 'Yes'
+      `;
+
+      const transportResult = await new Promise((resolve, reject) => {
+        db.query(transportSql, [student_id, school_id], (err, result) => {
+          if (err) reject(err);
+          else resolve(result);
+        });
+      });
+
+      if (transportResult.length > 0) {
+        transportFee = parseFloat(transportResult[0].amount) || 0;
+      }
+
+      const monthTotal = regularFee + addOnFee + transportFee;
+      totalFee += monthTotal;
+    }
+
+    console.log('💰 Total Fee for all months:', totalFee);
+
+    let discount = parseFloat(discount_amount) || 0;
+    if (discount_type === 'percentage' && discount_percentage > 0) {
+      discount = (totalFee * discount_percentage) / 100;
+    }
+
+    const lateFine = parseFloat(late_fine_amount) || 0;
+    const advanceFromPrev = parseFloat(advance_from_previous) || 0;
+
+    const netPayable = totalFee - discount + lateFine - advanceFromPrev;
+    const finalNetPayable = netPayable > 0 ? netPayable : 0;
+
+    console.log('📊 Net Payable:', finalNetPayable);
+    console.log('💰 Pay Amount:', total_amount);
+
+    let finalAdvance = 0;
+    if (total_amount > finalNetPayable) {
+      finalAdvance = total_amount - finalNetPayable;
+    }
+
+    console.log('📈 Final Advance:', finalAdvance);
+
+    const perMonthAmount = months.length > 0 ? Math.round((total_amount / months.length) * 100) / 100 : 0;
+    const perMonthDiscount = months.length > 0 ? Math.round((discount / months.length) * 100) / 100 : 0;
+    const perMonthLateFine = months.length > 0 ? Math.round((lateFine / months.length) * 100) / 100 : 0;
+    const perMonthAdvance = months.length > 0 ? Math.round((finalAdvance / months.length) * 100) / 100 : 0;
+
+    console.log('📊 Per Month Amount:', perMonthAmount);
+    console.log('📊 Per Month Advance:', perMonthAdvance);
+
+    const feeNameIds = selected_fees && selected_fees.length > 0 
+      ? selected_fees.map(f => f.fee_name_id).filter(id => id) 
+      : [];
+
+    const feeDetailsJSON = JSON.stringify(selected_fees || []);
+
+    for (let i = 0; i < months.length; i++) {
+      const month = months[i];
+      const isLastMonth = (i === months.length - 1);
+      
+      let monthTotal = 0;
+      
+      const addOnSql = `
+        SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+        FROM master_add_on_fee 
+        WHERE class_id = ? AND month = ? AND school_id = ? AND status = 'Active'
+      `;
+
+      const addOnResult = await new Promise((resolve, reject) => {
+        db.query(addOnSql, [class_id, month, school_id], (err, result) => {
+          if (err) reject(err);
+          else resolve(result[0]);
+        });
+      });
+
+      const addOnFee = parseFloat(addOnResult?.total || 0);
+
+      let transportFee = 0;
+      const transportSql = `
+        SELECT sd.distance_range, tf.amount 
+        FROM student_details sd
+        LEFT JOIN transport_fee_master tf ON sd.distance_range = tf.distance_range 
+          AND tf.school_id = sd.school_id AND tf.status = 'Active'
+        WHERE sd.student_id = ? AND sd.school_id = ? AND sd.transport_required = 'Yes'
+      `;
+
+      const transportResult = await new Promise((resolve, reject) => {
+        db.query(transportSql, [student_id, school_id], (err, result) => {
+          if (err) reject(err);
+          else resolve(result);
+        });
+      });
+
+      if (transportResult.length > 0) {
+        transportFee = parseFloat(transportResult[0].amount) || 0;
+      }
+
+      monthTotal = regularFee + addOnFee + transportFee;
+
+      const monthPaidAmount = perMonthAmount;
+      const monthDiscount = perMonthDiscount;
+      const monthLateFine = perMonthLateFine;
+      
+      let monthAdvance = 0;
+      if (isLastMonth) {
+        const totalAdvanceSoFar = perMonthAdvance * (months.length - 1);
+        monthAdvance = finalAdvance - totalAdvanceSoFar;
+        if (monthAdvance < 0) monthAdvance = 0;
+      } else {
+        monthAdvance = perMonthAdvance;
+      }
+
+      console.log(`📊 Month ${month}: Advance = ${monthAdvance}`);
+
+      const payment_id = `PAY${Date.now()}${i}`;
+      const firstFeeNameId = feeNameIds.length > 0 ? feeNameIds[0] : null;
+
+      await new Promise((resolve, reject) => {
+        const insertSql = `
+          INSERT INTO fee_payments 
+          (payment_id, student_id, class_id, section_id, session_id, school_id, month, year,
+           paid_amount, discount_amount, advance_amount, late_fine_amount, transport_fee,
+           payment_date, payment_method, receipt_number, 
+           transaction_id, remarks, status, created_at, created_by,
+           fee_name_id, fee_details, total_original_amount, advance_from_previous, due_amount)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `;
+
+        const values = [
+          payment_id, student_id, class_id, section_id, session_id, school_id,
+          month, year, 
+          monthPaidAmount,
+          monthDiscount,
+          monthAdvance,
+          monthLateFine,
+          transportFee,
+          payment_date, payment_method, 
+          finalReceiptNumber,
+          transaction_id || null, remarks || null, 'Active',
+          currentDateTime, created_by || 'admin',
+          firstFeeNameId,
+          feeDetailsJSON,
+          monthTotal,
+          advanceFromPrev,
+          due_amount
+        ];
+
+        console.log(`📝 Month ${month}: advance_from_previous =`, advanceFromPrev);
+        console.log(`📝 Month ${month}: due_amount =`, due_amount);
+
+        db.query(insertSql, values, (err, result) => {
+          if (err) {
+            console.error('❌ Payment insert error:', err);
+            reject(err);
+          } else {
+            paymentsRecorded.push({ month, payment_id, amount: monthPaidAmount, advance: monthAdvance });
+            resolve();
+          }
+        });
+      });
+
+      const checkDueSql = `
+        SELECT id FROM fee_due 
+        WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ? AND school_id = ?
+      `;
+
+      const existingDue = await new Promise((resolve, reject) => {
+        db.query(checkDueSql, [student_id, class_id, section_id, session_id, month, school_id], (err, result) => {
+          if (err) reject(err);
+          else resolve(result[0]);
+        });
+      });
+
+      const totalPaidForMonth = monthPaidAmount;
+      const dueAmount = monthTotal - totalPaidForMonth - monthDiscount + monthLateFine;
+      const finalDueAmount = dueAmount > 0 ? dueAmount : 0;
+      
+      const status = finalDueAmount <= 0 && totalPaidForMonth > 0 ? 'Paid' : 
+                     totalPaidForMonth > 0 ? 'Partial' : 'Not Paid';
+
+      if (existingDue) {
+        await new Promise((resolve, reject) => {
+          db.query(
+            `UPDATE fee_due 
+             SET total_fee = ?,
+                 paid_fee = paid_fee + ?,
+                 due_fee = ?,
+                 status = ?,
+                 discount_applied = discount_applied + ?,
+                 advance_applied = advance_applied + ?,
+                 late_fine_applied = late_fine_applied + ?,
+                 transport_fee_applied = transport_fee_applied + ?,
+                 updated_at = ?,
+                 updated_by = ?
+             WHERE id = ?`,
+            [
+              monthTotal,
+              totalPaidForMonth,
+              finalDueAmount,
+              status,
+              monthDiscount,
+              monthAdvance,
+              monthLateFine,
+              transportFee,
+              currentDateTime,
+              created_by || 'admin',
+              existingDue.id
+            ],
+            (err) => {
+              if (err) {
+                console.error('❌ fee_due update error:', err);
+                reject(err);
+              } else {
+                resolve();
+              }
+            }
+          );
+        });
+      } else {
+        const dueId = `DUE${Date.now()}${i}`;
+        await new Promise((resolve, reject) => {
+          db.query(
+            `INSERT INTO fee_due 
+            (due_id, student_id, class_id, section_id, session_id, month, year, school_id,
+             total_fee, paid_fee, due_fee, status, 
+             discount_applied, advance_applied, late_fine_applied, transport_fee_applied,
+             created_at, created_by, updated_at, updated_by) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              dueId, student_id, class_id, section_id, session_id,
+              month, year, school_id,
+              monthTotal, totalPaidForMonth, finalDueAmount, status,
+              monthDiscount, monthAdvance, monthLateFine, transportFee,
+              currentDateTime, created_by || 'admin',
+              currentDateTime, created_by || 'admin'
+            ],
+            (err) => {
+              if (err) {
+                console.error('❌ fee_due insert error:', err);
+                reject(err);
+              } else {
+                resolve();
+              }
+            }
+          );
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      message: `Payment for ${months.length} months recorded successfully!`,
+      data: {
+        months: months,
+        total_fee: totalFee,
+        total_paid: total_amount,
+        total_advance: finalAdvance,
+        total_discount: discount,
+        total_late_fine: lateFine,
+        new_advance: finalAdvance,
+        due_amount: due_amount || 0,
+        payments: paymentsRecorded,
+        receipt_number: finalReceiptNumber,
+        school_id: school_id
+      }
+    });
+
+  } catch (error) {
+    console.error('❌ Bulk months payment error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to process bulk payment',
+      error: error.message,
+      stack: error.stack
+    });
+  }
+});
 
 // =============================================
-// FIXED: STAFF SALARY VS PAYMENT REPORT API
+// GET STUDENT ADVANCE - WITH DUE AMOUNT
 // =============================================
+app.get('/erp/student-advance-check/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { school_id, current_month } = req.query;
+
+  console.log('📊 Student Advance Check:', { student_id, school_id, current_month });
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  // ✅ Get total advance and due from all payments
+  const sql = `
+    SELECT 
+      COALESCE(SUM(advance_amount), 0) as total_advance,
+      COALESCE(SUM(due_amount), 0) as total_due,
+      MAX(payment_date) as last_payment_date,
+      receipt_number
+    FROM fee_payments
+    WHERE student_id = ? 
+      AND school_id = ?
+      AND status = 'Active'
+  `;
+
+  db.query(sql, [student_id, school_id], (err, result) => {
+    if (err) {
+      console.error('Error checking advance:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+
+    const totalAdvance = parseFloat(result[0]?.total_advance || 0);
+    const totalDue = parseFloat(result[0]?.total_due || 0);
+    const lastPaymentDate = result[0]?.last_payment_date || null;
+    const receiptNumber = result[0]?.receipt_number || null;
+
+    console.log(`📈 Total Advance: ${totalAdvance}, Total Due: ${totalDue}`);
+
+    res.json({
+      success: true,
+      advance_amount: totalAdvance,
+      due_amount: totalDue,
+      last_payment_date: lastPaymentDate,
+      receipt_number: receiptNumber
+    });
+  });
+});
 
 // =============================================
-// FIXED: STAFF SALARY VS PAYMENT REPORT API
+// STAFF SALARY VS PAYMENT REPORT - WITH SCHOOL ID
 // =============================================
-
-app.get('/staff-salary-payment-report', (req, res) => {
-  const { year, month, employee_id } = req.query;
+app.get('/erp/staff-salary-payment-report', (req, res) => {
+  const { year, month, employee_id, school_id } = req.query;
+  
+  console.log('📊 Generating salary report:', { year, month, employee_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   const reportYear = year || new Date().getFullYear();
   const reportMonth = month || new Date().getMonth() + 1;
   
-  console.log('Generating report for:', { reportYear, reportMonth, employee_id });
-  
-  // FIX: Use let instead of const for salarySql
   let salarySql = `
     SELECT 
       s.employee_id,
@@ -6591,7 +10037,6 @@ app.get('/staff-salary-payment-report', (req, res) => {
       s.basic_salary as staff_basic_salary,
       sd.department_name,
       sdes.designation_name,
-      -- Salary data
       es.id as salary_id,
       es.basic_salary as salary_basic,
       es.total_salary as salary_amount,
@@ -6608,10 +10053,11 @@ app.get('/staff-salary-payment-report', (req, res) => {
     LEFT JOIN employee_salary es ON s.employee_id = es.employee_id 
       AND es.year = ? 
       AND es.month = ?
-    WHERE s.status = 'Active'
+      AND es.school_id = ?
+    WHERE s.status = 'Active' AND s.school_id = ?
   `;
   
-  let salaryParams = [reportYear, reportMonth];
+  let salaryParams = [reportYear, reportMonth, school_id, school_id];
   
   if (employee_id && employee_id !== '') {
     salarySql += ` AND s.employee_id = ?`;
@@ -6621,12 +10067,14 @@ app.get('/staff-salary-payment-report', (req, res) => {
   db.query(salarySql, salaryParams, async (err, salaryResult) => {
     if (err) {
       console.error('Error fetching salary:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     
     console.log('Salary result count:', salaryResult.length);
     
-    // Process each staff member
     const processedData = [];
     
     for (const staff of salaryResult) {
@@ -6637,17 +10085,16 @@ app.get('/staff-salary-payment-report', (req, res) => {
           COALESCE(SUM(CAST(advance AS DECIMAL(10,2))), 0) as total_advance_paid,
           COUNT(id) as payment_count
         FROM staff_payment 
-        WHERE employee_id = ? AND (status = 'active' OR status IS NULL)
+        WHERE employee_id = ? AND school_id = ? AND (status = 'active' OR status IS NULL)
       `;
       
       const paymentResult = await new Promise((resolve, reject) => {
-        db.query(paymentSql, [staff.employee_id], (err, result) => {
+        db.query(paymentSql, [staff.employee_id, school_id], (err, result) => {
           if (err) reject(err);
           else resolve(result[0]);
         });
       });
       
-      // Calculate values
       let grossSalary = parseFloat(staff.salary_amount) || 0;
       if (grossSalary === 0 && staff.staff_basic_salary > 0) {
         grossSalary = parseFloat(staff.staff_basic_salary) || 0;
@@ -6718,12 +10165,6 @@ app.get('/staff-salary-payment-report', (req, res) => {
 });
 // staff end
 
-
-
-// =========================
-// SUBJECTS MASTER API
-// =========================
-
 // =========================
 // COMPLETE SUBJECTS MASTER API WITH CRUD
 // =========================
@@ -6756,7 +10197,7 @@ async function generateSubjectId(db, tableName, prefix, idColumn) {
 // =============================================
 // 1. GET ALL SUBJECTS
 // =============================================
-app.get('/subjects', (req, res) => {
+app.get('/erp/subjects', (req, res) => {
   const sql = `
     SELECT s.*, d.department_name 
     FROM master_subjects s
@@ -6780,7 +10221,7 @@ app.get('/subjects', (req, res) => {
 // =============================================
 // 2. GET SINGLE SUBJECT BY ID
 // =============================================
-app.get('/subjects/:id', (req, res) => {
+app.get('/erp/subjects/:id', (req, res) => {
   const { id } = req.params;
   
   const sql = `
@@ -6814,7 +10255,7 @@ app.get('/subjects/:id', (req, res) => {
 // =============================================
 // 3. GET SUBJECTS BY DEPARTMENT
 // =============================================
-app.get('/subjects/by-department/:department_id', (req, res) => {
+app.get('/erp/subjects/by-department/:department_id', (req, res) => {
   const { department_id } = req.params;
   
   const sql = "SELECT * FROM master_subjects WHERE department_id = ? AND status = 'Active' ORDER BY subject_name";
@@ -6835,7 +10276,7 @@ app.get('/subjects/by-department/:department_id', (req, res) => {
 // =============================================
 // 4. CREATE NEW SUBJECT - POST
 // =============================================
-app.post('/subjects', async (req, res) => {
+app.post('/erp/subjects', async (req, res) => {
   const {
     school_id,
     subject_name,
@@ -6907,7 +10348,7 @@ app.post('/subjects', async (req, res) => {
 // =============================================
 // 5. UPDATE SUBJECT - PUT
 // =============================================
-app.put('/subjects/:id', (req, res) => {
+app.put('/erp/subjects/:id', (req, res) => {
   const { id } = req.params;
   const {
     subject_name,
@@ -6975,7 +10416,7 @@ app.put('/subjects/:id', (req, res) => {
 // =============================================
 // 6. DELETE SUBJECT - DELETE
 // =============================================
-app.delete('/subjects/:id', (req, res) => {
+app.delete('/erp/subjects/:id', (req, res) => {
   const { id } = req.params;
   
   // First check if subject is used in any staff assignment
@@ -7049,7 +10490,7 @@ app.delete('/subjects/:id', (req, res) => {
 // =============================================
 // 7. GET SUBJECTS SUMMARY WITH COUNTS
 // =============================================
-app.get('/subjects-summary', (req, res) => {
+app.get('/erp/subjects-summary', (req, res) => {
   const sql = `
     SELECT 
       d.department_name,
@@ -7081,6 +10522,13 @@ app.get('/subjects-summary', (req, res) => {
 // =============================================
 // TEACHER CLASS ASSIGNMENT API
 // =============================================
+// =============================================
+// TEACHER CLASS ASSIGNMENT API - WITH SCHOOL ID
+// =============================================
+
+// =============================================
+// TEACHER CLASS ASSIGNMENT API - COMPLETE FIXED
+// =============================================
 
 // Generate teacher assignment ID
 const generateTeacherAssignId = async (db) => {
@@ -7098,82 +10546,431 @@ const generateTeacherAssignId = async (db) => {
   });
 };
 
-// GET all teacher class assignments
-app.get('/teacher-class-assignments', (req, res) => {
-  const sql = `
-    SELECT tca.*, CONCAT(s.first_name, ' ', s.last_name) as teacher_name
-    FROM teacher_class_assign tca
-    LEFT JOIN staff s ON tca.employee_id = s.employee_id
-    ORDER BY tca.id DESC
-  `;
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, data: result });
-  });
+// ✅ GET all teacher class assignments - WITH SCHOOL ID
+// ✅ FIXED: teacher-class-assignments - INNER JOIN + DISTINCT
+app.get('/erp/teacher-class-assignments', (req, res) => {
+    const { school_id } = req.query;
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+    
+    // ✅ INNER JOIN use karo - sirf wahi records jinka staff exist karta hai
+    const sql = `
+        SELECT DISTINCT
+            tca.id,
+            tca.school_id,
+            tca.class_id,
+            tca.department_id,
+            tca.section_id,
+            tca.session_id,
+            tca.subject_id,
+            tca.employee_id,
+            tca.role_id,
+            tca.teacher_assign_id,
+            tca.created_at,
+            tca.updated_at,
+            tca.created_by,
+            tca.updated_by,
+            CONCAT(s.first_name, ' ', s.last_name) as teacher_name
+        FROM teacher_class_assign tca
+        INNER JOIN staff s ON tca.employee_id = s.employee_id 
+            AND tca.school_id = s.school_id
+            AND s.status = 'Active'
+        WHERE tca.school_id = ?
+        GROUP BY 
+            tca.id,
+            tca.school_id,
+            tca.class_id,
+            tca.department_id,
+            tca.section_id,
+            tca.session_id,
+            tca.subject_id,
+            tca.employee_id,
+            tca.role_id,
+            tca.teacher_assign_id,
+            tca.created_at,
+            tca.updated_at,
+            tca.created_by,
+            tca.updated_by,
+            s.first_name,
+            s.last_name
+        ORDER BY tca.id DESC
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('❌ Error fetching assignments:', err);
+            return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+            });
+        }
+        console.log(`✅ Found ${result.length} assignments for school:`, school_id);
+        res.json({ success: true, data: result });
+    });
 });
 
-// POST - Save teacher class assignment
-app.post('/teacher-class-assign/save', async (req, res) => {
-  const { teacher_assign_id, class_id, department_id, section_id, session_id, subject_ids, employee_id, role_id } = req.body;
+// ✅ POST - Save teacher class assignment (CREATE or UPDATE)
+app.post('/erp/teacher-class-assign/save', async (req, res) => {
+  const { 
+    teacher_assign_id, 
+    class_id, 
+    department_id, 
+    section_id, 
+    session_id, 
+    subject_ids, 
+    employee_id, 
+    role_id, 
+    school_id 
+  } = req.body;
+  
+  console.log('📝 Saving assignment:', { 
+    teacher_assign_id, 
+    class_id, 
+    department_id, 
+    employee_id, 
+    school_id,
+    subject_ids: subject_ids?.length || 0
+  });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ VALIDATE required fields
+  if (!class_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Class is required' 
+    });
+  }
+  if (!department_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Department is required' 
+    });
+  }
+  if (!employee_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Teacher is required' 
+    });
+  }
+  if (!subject_ids || subject_ids.length === 0) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'At least one subject is required' 
+    });
+  }
+  
   const currentDateTime = getCurrentDateTime();
   
   try {
     const subjectIdsJSON = JSON.stringify(subject_ids || []);
     
+    // ✅ CHECK IF EXISTS (UPDATE) or NEW (INSERT)
     if (teacher_assign_id) {
-      // Update existing
+      // ============================================
+      // ✅ UPDATE EXISTING - school_id NOT in SET
+      // ============================================
       const updateData = {
-        class_id, department_id, section_id, session_id,
-        subject_id: subjectIdsJSON, employee_id, role_id,
-        updated_at: currentDateTime, updated_by: 'admin'
+        class_id: class_id,
+        department_id: department_id,
+        section_id: section_id || null,
+        session_id: session_id || null,
+        subject_id: subjectIdsJSON,
+        employee_id: employee_id,
+        role_id: role_id || 'ROL0002',
+        updated_at: currentDateTime,
+        updated_by: 'admin'
+        // ✅ status REMOVED - column doesn't exist
       };
-      db.query("UPDATE teacher_class_assign SET ? WHERE teacher_assign_id = ?", [updateData, teacher_assign_id], (err) => {
-        if (err) return res.status(500).json({ success: false, error: err });
-        res.json({ success: true, message: 'Assignment updated successfully' });
+      
+      // ✅ CRITICAL: school_id ONLY in WHERE clause
+      const sql = "UPDATE teacher_class_assign SET ? WHERE teacher_assign_id = ? AND school_id = ?";
+      
+      db.query(sql, [updateData, teacher_assign_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Update error:', err);
+          return res.status(500).json({ 
+            success: false, 
+            error: err.message,
+            query: sql,
+            data: updateData
+          });
+        }
+        
+        if (result.affectedRows === 0) {
+          return res.status(404).json({ 
+            success: false, 
+            message: 'Assignment not found or belongs to different school' 
+          });
+        }
+        
+        console.log('✅ Assignment updated successfully, ID:', teacher_assign_id);
+        res.json({ 
+          success: true, 
+          message: 'Assignment updated successfully',
+          data: { teacher_assign_id, affected: result.affectedRows }
+        });
       });
     } else {
-      // Insert new
+      // ============================================
+      // ✅ INSERT NEW - WITHOUT status column
+      // ============================================
       const newId = await generateTeacherAssignId(db);
+      
       const insertData = {
-        teacher_assign_id: newId, class_id, department_id, section_id, session_id,
-        subject_id: subjectIdsJSON, employee_id, role_id,
-        created_at: currentDateTime, created_by: 'admin'
+        teacher_assign_id: newId,
+        school_id: school_id,
+        class_id: class_id,
+        department_id: department_id,
+        section_id: section_id || null,
+        session_id: session_id || null,
+        subject_id: subjectIdsJSON,
+        employee_id: employee_id,
+        role_id: role_id || 'ROL0002',
+        // ✅ status REMOVED - column doesn't exist
+        created_at: currentDateTime,
+        created_by: 'admin'
       };
+      
+      console.log('📝 Inserting new assignment:', { 
+        teacher_assign_id: newId, 
+        school_id, 
+        class_id, 
+        employee_id 
+      });
+      
       db.query("INSERT INTO teacher_class_assign SET ?", insertData, (err, result) => {
-        if (err) return res.status(500).json({ success: false, error: err });
-        res.json({ success: true, message: 'Assignment saved successfully', data: { id: result.insertId, teacher_assign_id: newId } });
+        if (err) {
+          console.error('❌ Insert error:', err);
+          return res.status(500).json({ 
+            success: false, 
+            error: err.message,
+            query: "INSERT INTO teacher_class_assign SET ?",
+            data: insertData
+          });
+        }
+        
+        console.log('✅ Assignment saved successfully, ID:', result.insertId);
+        res.json({ 
+          success: true, 
+          message: 'Assignment saved successfully', 
+          data: { 
+            id: result.insertId, 
+            teacher_assign_id: newId 
+          } 
+        });
       });
     }
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error('❌ Server error:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message,
+      stack: error.stack 
+    });
   }
 });
 
-// DELETE teacher class assignment
-app.delete('/teacher-class-assign/:id', (req, res) => {
+// ✅ DELETE teacher class assignment - WITH SCHOOL ID
+app.delete('/erp/teacher-class-assign/:id', (req, res) => {
   const { id } = req.params;
-  db.query("DELETE FROM teacher_class_assign WHERE id = ?", [id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, message: 'Assignment deleted successfully' });
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if belongs to this school
+  const checkSql = "SELECT id FROM teacher_class_assign WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Assignment not found or belongs to different school' 
+      });
+    }
+    
+    // ✅ Delete with school_id
+    const deleteSql = "DELETE FROM teacher_class_assign WHERE id = ? AND school_id = ?";
+    db.query(deleteSql, [id, school_id], (err, result) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      
+      console.log('✅ Assignment deleted successfully, ID:', id);
+      res.json({ 
+        success: true, 
+        message: 'Assignment deleted successfully',
+        data: { affected: result.affectedRows }
+      });
+    });
   });
 });
 
+console.log('✅ Teacher Class Assign APIs loaded with school_id filter');
 
 
-// =========================
-// CLASS ROOM MASTER API
-// =========================
+// =============================================
+// CLASS ROOM MASTER API - WITH SCHOOL ID
+// =============================================
 
-app.get('/class-rooms', (req, res) => {
-  const sql = "SELECT * FROM master_class_room ORDER BY id DESC";
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, data: result });
+// Helper function to generate Class Room ID (RM0001, RM0002, etc.)
+const generateClassRoomId = async (db, school_id) => {
+  return new Promise((resolve, reject) => {
+    const sql = `
+      SELECT class_room_id FROM master_class_room 
+      WHERE school_id = ? 
+      ORDER BY id DESC LIMIT 1
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+      if (err) return reject(err);
+      let newId = 'RM0001';
+      if (result.length > 0 && result[0].class_room_id) {
+        const match = result[0].class_room_id.match(/\d+/);
+        if (match) {
+          const lastNum = parseInt(match[0]);
+          newId = `RM${(lastNum + 1).toString().padStart(4, '0')}`;
+        }
+      }
+      resolve(newId);
+    });
+  });
+};
+
+// =============================================
+// 1. GET ALL CLASS ROOMS - SCHOOL WISE
+// =============================================
+app.get('/erp/class-rooms', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching class rooms for school:', school_id);
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      id,
+      school_id,
+      class_room_id,
+      room_name,
+      capacity,
+      status,
+      created_at,
+      updated_at,
+      created_by,
+      updated_by
+    FROM master_class_room 
+    WHERE school_id = ? 
+    ORDER BY id DESC
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching class rooms:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching class rooms',
+        error: err.message
+      });
+    }
+    
+    console.log(`✅ Found ${result.length} class rooms for school:`, school_id);
+    res.json({
+      success: true,
+      data: result
+    });
   });
 });
 
-// POST - Create new class room
-app.post('/class-rooms', async function (req, res) {
+// =============================================
+// 2. GET SINGLE CLASS ROOM - SCHOOL WISE
+// =============================================
+app.get('/erp/class-rooms/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🔍 Fetching class room:', { id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      id,
+      school_id,
+      class_room_id,
+      room_name,
+      capacity,
+      status,
+      created_at,
+      updated_at,
+      created_by,
+      updated_by
+    FROM master_class_room 
+    WHERE id = ? AND school_id = ?
+  `;
+  
+  db.query(sql, [id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching class room:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching class room',
+        error: err.message
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Class room not found for this school'
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// =============================================
+// 3. CREATE CLASS ROOM - SCHOOL WISE
+// =============================================
+app.post('/erp/class-rooms', async (req, res) => {
+  console.log('📥 POST Request Body:', req.body);
+  
   const {
     school_id,
     room_name,
@@ -7182,126 +10979,301 @@ app.post('/class-rooms', async function (req, res) {
     created_by
   } = req.body;
   
+  // ✅ VALIDATION
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!room_name || !room_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Room name is required'
+    });
+  }
+  
+  if (!capacity || parseInt(capacity) <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid capacity is required'
+    });
+  }
+  
   try {
-    const class_room_id = await generateMasterId(db, 'master_class_room', 'RM', 'class_room_id');
+    const class_room_id = await generateClassRoomId(db, school_id);
     const currentDateTime = getCurrentDateTime();
     
     const sql = `
-      INSERT INTO master_class_room
+      INSERT INTO master_class_room 
       (school_id, class_room_id, room_name, capacity, status, created_at, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `;
     
-    db.query(
-      sql,
-      [school_id || 1, class_room_id, room_name, capacity, status || 'Active', currentDateTime, created_by || '1'],
-      function (err, result) {
-        if (err) {
-          console.error('Insert error:', err);
-          return res.status(500).json({
-            success: false,
-            message: 'Insert failed',
-            error: err
-          });
-        }
-        
-        res.json({
-          success: true,
-          message: 'Class room added successfully',
-          data: {
-            id: result.insertId,
-            class_room_id: class_room_id
-          }
+    db.query(sql, [
+      school_id,
+      class_room_id,
+      room_name.trim(),
+      parseInt(capacity),
+      status || 'Active',
+      currentDateTime,
+      created_by || 'admin'
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Insert error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to create class room',
+          error: err.message
         });
       }
-    );
+      
+      console.log('✅ Class room created successfully, ID:', result.insertId);
+      res.json({
+        success: true,
+        message: 'Class room added successfully',
+        data: {
+          id: result.insertId,
+          class_room_id: class_room_id,
+          room_name: room_name,
+          capacity: capacity,
+          school_id: school_id
+        }
+      });
+    });
   } catch (error) {
-    console.error('Server error:', error);
+    console.error('❌ Server error:', error);
     res.status(500).json({
       success: false,
       message: 'Server error',
-      error: error
+      error: error.message
     });
   }
 });
 
-// PUT - Update class room
-app.put('/class-rooms/:id', function (req, res) {
-  const id = req.params.id;
+// =============================================
+// 4. UPDATE CLASS ROOM - SCHOOL WISE
+// =============================================
+app.put('/erp/class-rooms/:id', (req, res) => {
+  const { id } = req.params;
+  console.log('🔵 PUT Request - ID:', id);
+  console.log('📥 PUT Request Body:', req.body);
+  
   const {
+    school_id,
     room_name,
     capacity,
     status,
     updated_by
   } = req.body;
   
-  const currentDateTime = getCurrentDateTime();
+  // ✅ VALIDATION
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
-  const sql = `
-    UPDATE master_class_room
-    SET
-      room_name = ?,
-      capacity = ?,
-      status = ?,
-      updated_by = ?,
-      updated_at = ?
-    WHERE id = ?
-  `;
+  if (!room_name || !room_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Room name is required'
+    });
+  }
   
-  db.query(
-    sql,
-    [room_name, capacity, status, updated_by || '1', currentDateTime, id],
-    function (err, result) {
+  if (!capacity || parseInt(capacity) <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid capacity is required'
+    });
+  }
+  
+  // ✅ Check if class room exists and belongs to this school
+  const checkSql = "SELECT id FROM master_class_room WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking class room',
+        error: err.message
+      });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Class room not found for this school'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      UPDATE master_class_room 
+      SET 
+        room_name = ?,
+        capacity = ?,
+        status = ?,
+        updated_by = ?,
+        updated_at = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      room_name.trim(),
+      parseInt(capacity),
+      status || 'Active',
+      updated_by || 'admin',
+      currentDateTime,
+      id,
+      school_id
+    ], (err, result) => {
       if (err) {
-        console.error('Update error:', err);
+        console.error('❌ Update error:', err);
         return res.status(500).json({
           success: false,
-          message: 'Update failed',
-          error: err
+          message: 'Failed to update class room',
+          error: err.message
         });
       }
       
+      console.log('✅ Class room updated successfully, ID:', id);
       res.json({
         success: true,
-        message: 'Class room updated successfully',
-        result
+        message: 'Class room updated successfully'
       });
-    }
-  );
+    });
+  });
 });
 
-// DELETE - Delete class room
-app.delete('/class-rooms/:id', function (req, res) {
-  const id = req.params.id;
+// =============================================
+// 5. DELETE CLASS ROOM - SCHOOL WISE
+// =============================================
+app.delete('/erp/class-rooms/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
   
-  const sql = "DELETE FROM master_class_room WHERE id = ?";
-  db.query(sql, [id], function (err, result) {
+  console.log('🗑️ Deleting class room:', { id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if class room exists and belongs to this school
+  const checkSql = "SELECT id FROM master_class_room WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Delete error:', err);
+      console.error('❌ Check error:', err);
       return res.status(500).json({
         success: false,
-        message: 'Delete failed',
-        error: err
+        message: 'Error checking class room',
+        error: err.message
+      });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Class room not found for this school'
+      });
+    }
+    
+    // ✅ Check if class room is used in any timetable
+    const checkUsageSql = "SELECT COUNT(*) as count FROM class_timetable WHERE class_room_id = ?";
+    db.query(checkUsageSql, [id], (err, usageResult) => {
+      if (err) {
+        console.error('❌ Usage check error:', err);
+        // Allow deletion even if check fails
+      } else if (usageResult && usageResult[0] && usageResult[0].count > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot delete: This class room is used in ${usageResult[0].count} timetable entries`
+        });
+      }
+      
+      // ✅ DELETE with school_id
+      const deleteSql = "DELETE FROM master_class_room WHERE id = ? AND school_id = ?";
+      db.query(deleteSql, [id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Delete error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Failed to delete class room',
+            error: err.message
+          });
+        }
+        
+        console.log('✅ Class room deleted successfully, ID:', id);
+        res.json({
+          success: true,
+          message: 'Class room deleted successfully'
+        });
+      });
+    });
+  });
+});
+
+// =============================================
+// 6. GET CLASS ROOM SUMMARY - SCHOOL WISE
+// =============================================
+app.get('/erp/class-rooms-summary', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching class room summary for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      COUNT(*) as total_rooms,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_rooms,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_rooms,
+      SUM(CAST(capacity AS UNSIGNED)) as total_capacity
+    FROM master_class_room
+    WHERE school_id = ?
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
       });
     }
     
     res.json({
       success: true,
-      message: 'Class room deleted successfully',
-      result
+      data: result[0] || {
+        total_rooms: 0,
+        active_rooms: 0,
+        inactive_rooms: 0,
+        total_capacity: 0
+      }
     });
   });
 });
 
-
-
+console.log('✅ Class Room Master APIs with School ID loaded');
 
 // =========================
 // PERIOD MASTER API
 // =========================
 
 // GET all periods
-app.get('/periods', function (req, res) {
+app.get('/erp/periods', function (req, res) {
   const sql = "SELECT * FROM master_period ORDER BY id DESC";
   
   db.query(sql, function (err, result) {
@@ -7319,7 +11291,7 @@ app.get('/periods', function (req, res) {
 });
 
 // POST - Create new period
-app.post('/periods', async function (req, res) {
+app.post('/erp/periods', async function (req, res) {
   const {
     school_id,
     period_name,
@@ -7371,7 +11343,7 @@ app.post('/periods', async function (req, res) {
 });
 
 // PUT - Update period
-app.put('/periods/:id', function (req, res) {
+app.put('/erp/periods/:id', function (req, res) {
   const id = req.params.id;
   const {
     period_name,
@@ -7414,7 +11386,7 @@ app.put('/periods/:id', function (req, res) {
 });
 
 // DELETE - Delete period
-app.delete('/periods/:id', function (req, res) {
+app.delete('/erp/periods/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_period WHERE id = ?";
@@ -7446,6 +11418,10 @@ app.delete('/periods/:id', function (req, res) {
 // COMPLETE CLASS TIMETABLE API - FIXED
 // =============================================
 
+// =============================================
+// CLASS TIMETABLE API - WITH SCHOOL ID
+// =============================================
+
 // Generate timetable ID
 const generateTimetableId = async (db) => {
   return new Promise((resolve, reject) => {
@@ -7462,10 +11438,19 @@ const generateTimetableId = async (db) => {
   });
 };
 
-// GET all timetable entries
-app.get('/class-timetable', (req, res) => {
-  const sql = "SELECT * FROM class_timetable ORDER BY id DESC";
-  db.query(sql, (err, result) => {
+// ✅ GET all timetable entries - WITH SCHOOL ID
+app.get('/erp/class-timetable', (req, res) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = "SELECT * FROM class_timetable WHERE school_id = ? ORDER BY id DESC";
+  db.query(sql, [school_id], (err, result) => {
     if (err) {
       console.error('Error fetching timetable:', err);
       return res.status(500).json({ success: false, error: err.message });
@@ -7474,11 +11459,20 @@ app.get('/class-timetable', (req, res) => {
   });
 });
 
-// GET single timetable entry by ID
-app.get('/class-timetable/:id', (req, res) => {
+// ✅ GET single timetable entry by ID - WITH SCHOOL ID
+app.get('/erp/class-timetable/:id', (req, res) => {
   const { id } = req.params;
-  const sql = "SELECT * FROM class_timetable WHERE id = ?";
-  db.query(sql, [id], (err, result) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = "SELECT * FROM class_timetable WHERE id = ? AND school_id = ?";
+  db.query(sql, [id, school_id], (err, result) => {
     if (err) {
       console.error('Error fetching timetable entry:', err);
       return res.status(500).json({ success: false, error: err.message });
@@ -7487,8 +11481,8 @@ app.get('/class-timetable/:id', (req, res) => {
   });
 });
 
-// POST - Save timetable entry (Create or Update) - FIXED
-app.post('/class-timetable/save', async (req, res) => {
+// ✅ POST - Save timetable entry (Create or Update) - WITH SCHOOL ID
+app.post('/erp/class-timetable/save', async (req, res) => {
   console.log('🔵 Received save request body:', req.body);
   
   const { 
@@ -7510,8 +11504,17 @@ app.post('/class-timetable/save', async (req, res) => {
     is_break, 
     timetable_type, 
     remarks, 
-    role_id 
+    role_id,
+    school_id  // ✅ ADDED school_id
   } = req.body;
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
   const currentDateTime = getCurrentDateTime();
   
@@ -7528,7 +11531,7 @@ app.post('/class-timetable/save', async (req, res) => {
   
   try {
     if (id) {
-      // UPDATE existing entry
+      // ✅ UPDATE existing entry - school_id in WHERE
       console.log('🟡 Updating existing entry with ID:', id);
       
       const updateData = { 
@@ -7552,24 +11555,35 @@ app.post('/class-timetable/save', async (req, res) => {
         role_id: role_id || 'ROL0002',
         updated_at: currentDateTime,
         updated_by: 'admin'
+        // ✅ school_id NOT included in SET
       };
       
-      db.query("UPDATE class_timetable SET ? WHERE id = ?", [updateData, id], (err, result) => {
-        if (err) {
-          console.error('🔴 Update error:', err);
-          return res.status(500).json({ success: false, error: err.message });
+      db.query("UPDATE class_timetable SET ? WHERE id = ? AND school_id = ?", 
+        [updateData, id, school_id], 
+        (err, result) => {
+          if (err) {
+            console.error('🔴 Update error:', err);
+            return res.status(500).json({ success: false, error: err.message });
+          }
+          if (result.affectedRows === 0) {
+            return res.status(404).json({ 
+              success: false, 
+              message: 'Entry not found or belongs to different school' 
+            });
+          }
+          console.log('🟢 Update successful');
+          res.json({ success: true, message: 'Timetable updated successfully' });
         }
-        console.log('🟢 Update successful');
-        res.json({ success: true, message: 'Timetable updated successfully' });
-      });
+      );
     } else {
-      // INSERT new entry
+      // ✅ INSERT new entry - WITH school_id
       console.log('🟡 Creating new entry');
       
       const timetable_id = await generateTimetableId(db);
       
       const insertData = { 
         timetable_id: timetable_id,
+        school_id: school_id,  // ✅ ADD school_id
         session_id: session_id || null,
         class_id: class_id,
         department_id: department_id || null,
@@ -7614,28 +11628,55 @@ app.post('/class-timetable/save', async (req, res) => {
   }
 });
 
-// DELETE timetable entry
-app.delete('/class-timetable/:id', (req, res) => {
+// ✅ DELETE timetable entry - WITH SCHOOL ID
+app.delete('/erp/class-timetable/:id', (req, res) => {
   const { id } = req.params;
+  const { school_id } = req.query;
   
-  console.log('🔵 Deleting entry with ID:', id);
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
-  db.query("DELETE FROM class_timetable WHERE id = ?", [id], (err, result) => {
+  console.log('🔵 Deleting entry with ID:', id, 'School:', school_id);
+  
+  db.query("DELETE FROM class_timetable WHERE id = ? AND school_id = ?", [id, school_id], (err, result) => {
     if (err) {
       console.error('🔴 Delete error:', err);
       return res.status(500).json({ success: false, error: err.message });
+    }
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Entry not found or belongs to different school' 
+      });
     }
     console.log('🟢 Delete successful');
     res.json({ success: true, message: 'Timetable entry deleted successfully' });
   });
 });
 
-// GET timetable entries by class
-app.get('/class-timetable/by-class/:class_id', (req, res) => {
+// ✅ GET timetable entries by class - WITH SCHOOL ID
+app.get('/erp/class-timetable/by-class/:class_id', (req, res) => {
   const { class_id } = req.params;
-  const sql = "SELECT * FROM class_timetable WHERE class_id = ? ORDER BY FIELD(day_name, 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'), start_time";
+  const { school_id } = req.query;
   
-  db.query(sql, [class_id], (err, result) => {
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  const sql = `
+    SELECT * FROM class_timetable 
+    WHERE class_id = ? AND school_id = ? 
+    ORDER BY FIELD(day_name, 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'), start_time
+  `;
+  
+  db.query(sql, [class_id, school_id], (err, result) => {
     if (err) {
       console.error('Error fetching timetable by class:', err);
       return res.status(500).json({ success: false, error: err.message });
@@ -7644,12 +11685,25 @@ app.get('/class-timetable/by-class/:class_id', (req, res) => {
   });
 });
 
-// GET timetable entries by teacher
-app.get('/class-timetable/by-teacher/:employee_id', (req, res) => {
+// ✅ GET timetable entries by teacher - WITH SCHOOL ID
+app.get('/erp/class-timetable/by-teacher/:employee_id', (req, res) => {
   const { employee_id } = req.params;
-  const sql = "SELECT * FROM class_timetable WHERE employee_id = ? ORDER BY day_name, start_time";
+  const { school_id } = req.query;
   
-  db.query(sql, [employee_id], (err, result) => {
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  const sql = `
+    SELECT * FROM class_timetable 
+    WHERE employee_id = ? AND school_id = ? 
+    ORDER BY day_name, start_time
+  `;
+  
+  db.query(sql, [employee_id, school_id], (err, result) => {
     if (err) {
       console.error('Error fetching timetable by teacher:', err);
       return res.status(500).json({ success: false, error: err.message });
@@ -7658,12 +11712,25 @@ app.get('/class-timetable/by-teacher/:employee_id', (req, res) => {
   });
 });
 
-// GET timetable entries by day
-app.get('/class-timetable/by-day/:day_name', (req, res) => {
+// ✅ GET timetable entries by day - WITH SCHOOL ID
+app.get('/erp/class-timetable/by-day/:day_name', (req, res) => {
   const { day_name } = req.params;
-  const sql = "SELECT * FROM class_timetable WHERE day_name = ? ORDER BY start_time";
+  const { school_id } = req.query;
   
-  db.query(sql, [day_name], (err, result) => {
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  const sql = `
+    SELECT * FROM class_timetable 
+    WHERE day_name = ? AND school_id = ? 
+    ORDER BY start_time
+  `;
+  
+  db.query(sql, [day_name, school_id], (err, result) => {
     if (err) {
       console.error('Error fetching timetable by day:', err);
       return res.status(500).json({ success: false, error: err.message });
@@ -7672,6 +11739,8 @@ app.get('/class-timetable/by-day/:day_name', (req, res) => {
   });
 });
 
+console.log('✅ Class Timetable APIs with School ID loaded');
+
 //attandanced
 
 // =============================================
@@ -7679,7 +11748,7 @@ app.get('/class-timetable/by-day/:day_name', (req, res) => {
 // =============================================
 
 // GET students by class, section, session, subject
-app.get('/students-for-attendance', (req, res) => {
+app.get('/erp/students-for-attendance', (req, res) => {
   const { class_id, section_id, session_id, subject_id } = req.query;
   
   if (!class_id || !section_id || !session_id) {
@@ -7711,7 +11780,7 @@ app.get('/students-for-attendance', (req, res) => {
 });
 
 // GET attendance for a specific date
-app.get('/student-attendance-by-date', (req, res) => {
+app.get('/erp/student-attendance-by-date', (req, res) => {
   const { class_id, section_id, session_id, date, period_id, subject_id } = req.query;
   
   let sql = `
@@ -7747,7 +11816,7 @@ app.get('/student-attendance-by-date', (req, res) => {
 });
 
 // POST - Save student attendance (with period and subject)
-app.post('/student-attendance/save', async (req, res) => {
+app.post('/erp/student-attendance/save', async (req, res) => {
   const { 
     attendance_list, 
     class_id, 
@@ -7847,7 +11916,7 @@ app.post('/student-attendance/save', async (req, res) => {
 });
 
 // GET teacher assigned classes with timetable
-app.get('/teacher-attendance-classes', (req, res) => {
+app.get('/erp/teacher-attendance-classes', (req, res) => {
   const { employee_id } = req.query;
   
   if (!employee_id) {
@@ -7933,8 +12002,55 @@ app.get('/teacher-attendance-classes', (req, res) => {
   });
 });
 
+
+app.get('/erp/attendance-reportby-date-session', (req, res) => {
+    const { class_id, section_id, session_id, date, session_type, school_id } = req.query;
+    const sql = "SELECT student_id, attendance_status FROM student_attendance WHERE class_id = ? AND section_id = ? AND session_id = ? AND date = ? AND session_type = ? AND school_id = ?";
+    db.query(sql, [class_id, section_id, session_id, date, session_type, school_id], (err, result) => {
+        if (err) return res.status(500).json({ success: false, error: err.message });
+        const attendanceMap = {};
+        result.forEach(row => { attendanceMap[row.student_id] = row.attendance_status; });
+        res.json({ success: true, data: attendanceMap });
+    });
+});
+
+// ✅ NEW API FOR REPORT BY DATE SESSION
+app.get('/erp/attendance-reportby-date-session', (req, res) => {
+    const { class_id, section_id, session_id, date, session_type, school_id } = req.query;
+
+    if (!school_id) {
+        return res.status(400).json({ success: false, message: 'School ID is required' });
+    }
+
+    const sql = `
+        SELECT student_id, attendance_status
+        FROM student_attendance 
+        WHERE class_id = ? 
+          AND section_id = ? 
+          AND session_id = ? 
+          AND date = ? 
+          AND session_type = ? 
+          AND school_id = ?
+    `;
+    
+    db.query(sql, [class_id, section_id, session_id, date, session_type, school_id], (err, result) => {
+        if (err) {
+            console.error('Error fetching attendance:', err);
+            return res.status(500).json({ success: false, error: err.message });
+        }
+        
+        const attendanceMap = {};
+        result.forEach(row => {
+            // Lowercase convert kar rahe hain taaki React mein issue na aaye
+            attendanceMap[row.student_id] = row.attendance_status.toLowerCase(); 
+        });
+        
+        res.json({ success: true, data: attendanceMap });
+    });
+});
+
 // GET attendance summary by date range
-app.get('/attendance-summary', (req, res) => {
+app.get('/erp/attendance-summary', (req, res) => {
   const { class_id, section_id, from_date, to_date } = req.query;
   
   let sql = `
@@ -7973,7 +12089,7 @@ app.get('/attendance-summary', (req, res) => {
 // =============================================
 
 // GET teacher assigned classes (for dropdown)
-app.get('/teacher-assigned-classes', (req, res) => {
+app.get('/erp/teacher-assigned-classes', (req, res) => {
   const { employee_id } = req.query;
   
   if (!employee_id) {
@@ -8007,7 +12123,7 @@ app.get('/teacher-assigned-classes', (req, res) => {
 
 // GET students by class, section, session
 // GET students by class, section, session - FIXED with proper JOIN
-app.get('/attendance-students', (req, res) => {
+app.get('/erp/attendance-students', (req, res) => {
   const { class_id, section_id, session_id } = req.query;
   
   if (!class_id || !section_id || !session_id) {
@@ -8044,7 +12160,7 @@ app.get('/attendance-students', (req, res) => {
 });
 
 // GET attendance for a specific date
-app.get('/attendance-by-date', (req, res) => {
+app.get('/erp/attendance-by-date', (req, res) => {
   const { class_id, section_id, session_id, date } = req.query;
   
   const sql = `
@@ -8068,8 +12184,86 @@ app.get('/attendance-by-date', (req, res) => {
   });
 });
 
+// ============================================
+// FACE ATTENDANCE SAVE API
+// ============================================
+
+
+// ============================================
+// FACE ATTENDANCE SAVE API (DYNAMIC)
+// ============================================
+app.post('/erp/save-face-attendance', (req, res) => {
+    const { student_id, school_id } = req.body; // Ab sirf yeh 2 chahiye
+
+    if (!student_id || !school_id) {
+        return res.status(400).json({ success: false, message: 'Student ID and School ID required' });
+    }
+
+    const currentDateTime = getCurrentDateTime();
+    const todayDate = currentDateTime.split(' ')[0];
+    const month = new Date().getMonth() + 1;
+    const year = new Date().getFullYear();
+
+    // 1. Check karo ki aaj already marked hai ya nahi
+    const checkSql = "SELECT id FROM student_attendance WHERE student_id = ? AND school_id = ? AND date = ?";
+    db.query(checkSql, [student_id, school_id, todayDate], (err, checkResult) => {
+        if (err) return res.status(500).json({ success: false, error: err.message });
+
+        if (checkResult.length > 0) {
+            return res.json({ success: true, message: 'Attendance already marked for today', already_marked: true });
+        }
+
+        // 2. Student ki Class, Section aur Session Database se nikaalo
+        const getDetailsSql = "SELECT class_id, section_id, session_id FROM student_details WHERE student_id = ? AND school_id = ?";
+        
+        db.query(getDetailsSql, [student_id, school_id], (err, detailsResult) => {
+            if (err) return res.status(500).json({ success: false, error: err.message });
+
+            let class_id = null;
+            let section_id = null;
+            let session_id = null;
+
+            // Agar student details mil gayi, toh variables mein daal do
+            if (detailsResult.length > 0) {
+                class_id = detailsResult[0].class_id;
+                section_id = detailsResult[0].section_id;
+                session_id = detailsResult[0].session_id;
+            }
+
+            // 3. Insert New Attendance (Dynamic values ke saath)
+            const attendance_id = `ATT${Date.now()}`;
+            const insertSql = `
+                INSERT INTO student_attendance 
+                (attendance_id, school_id, student_id, class_id, section_id, session_id, session_type, session_type_id, attendance_status, date, month, year, status, created_at, created_by) 
+                VALUES (?, ?, ?, ?, ?, ?, 'morning', 1, 'Present', ?, ?, ?, 'Active', ?, 'Face-AI')
+            `;
+
+            db.query(insertSql, [
+                attendance_id, school_id, student_id, class_id, section_id, session_id,
+                todayDate, month, year, currentDateTime
+            ], (err, result) => {
+                if (err) {
+                    console.error("Attendance Save Error:", err);
+                    return res.status(500).json({ success: false, error: err.message });
+                }
+                
+                res.json({ 
+                    success: true, 
+                    message: 'Attendance saved to database successfully!', 
+                    data: { 
+                        attendance_id, 
+                        date: todayDate,
+                        class_id: class_id,
+                        section_id: section_id
+                    } 
+                });
+            });
+        });
+    });
+});
+
 // POST - Save student attendance
-app.post('/save-attendance', async (req, res) => {
+app.post('/erp/save-attendance', async (req, res) => {
   const { 
     attendance_list, 
     class_id, 
@@ -8160,7 +12354,7 @@ app.post('/save-attendance', async (req, res) => {
 });
 
 
-app.get('/all-classes', (req, res) => {
+app.get('/erp/all-classes', (req, res) => {
   const sql = `
     SELECT DISTINCT 
       cm.class_id,
@@ -8185,43 +12379,9 @@ app.get('/all-classes', (req, res) => {
   });
 });
 
-app.get('/admin-attendance-students', (req, res) => {
-  const { class_id, section_id, session_id } = req.query;
-  
-  if (!class_id || !section_id || !session_id) {
-    return res.status(400).json({ success: false, message: 'Class, Section and Session are required' });
-  }
-  
-  const sql = `
-    SELECT 
-      sr.student_id,
-      sr.student_name,
-      sr.father_name,
-      sd.class_roll_number,
-      sr.admission_No,
-      sr.mobile_number,
-      sr.email
-    FROM student_registration sr
-    INNER JOIN student_details sd ON sr.student_id = sd.student_id
-    WHERE sd.class_id = ? 
-      AND sd.section_id = ? 
-      AND sd.session_id = ?
-      AND sr.status = 'Active'
-    ORDER BY sd.class_roll_number ASC
-  `;
-  
-  db.query(sql, [class_id, section_id, session_id], (err, result) => {
-    if (err) {
-      console.error('Error fetching students:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    res.json({ success: true, data: result });
-  });
-});
-
 
 // =============================================
-app.get('/attendance-by-date-session', (req, res) => {
+app.get('/erp/attendance-by-date-session', (req, res) => {
   const { class_id, section_id, session_id, date, session_type } = req.query;
   
   console.log('Fetching attendance for:', { class_id, section_id, session_id, date, session_type });
@@ -8253,105 +12413,126 @@ app.get('/attendance-by-date-session', (req, res) => {
 });
 
 
+
+
+
+
 // POST - Save attendance with session type
 // =============================================
-app.post('/save-attendance-session', async (req, res) => {
-  const { 
-    attendance_list, 
-    class_id, 
-    section_id, 
-    session_id, 
-    date,
-    session_type 
-  } = req.body;
-  
-  const currentDateTime = getCurrentDateTime();
-  
-  if (!attendance_list || attendance_list.length === 0) {
-    return res.status(400).json({ success: false, message: 'No attendance data provided' });
-  }
-  
-  console.log(`Saving ${session_type} attendance for date: ${date}, class: ${class_id}, section: ${section_id}`);
-  
-  try {
-    let insertedCount = 0;
-    let updatedCount = 0;
+// =============================================
+// SAVE ATTENDANCE SESSION - WITH SCHOOL ID
+// =============================================
+app.post('/erp/save-attendance-session', async (req, res) => {
+    const { 
+        attendance_list, 
+        class_id, 
+        section_id, 
+        session_id, 
+        date,
+        session_type,
+        school_id 
+    } = req.body;
     
-    for (const record of attendance_list) {
-      if (!record.student_id) continue;
-      
-      // Check if attendance already exists for this session_type
-      const checkSql = `
-        SELECT id FROM student_attendance 
-        WHERE student_id = ? 
-          AND date = ? 
-          AND class_id = ? 
-          AND section_id = ? 
-          AND session_id = ? 
-          AND session_type = ?
-      `;
-      
-      const existing = await new Promise((resolve, reject) => {
-        db.query(checkSql, [
-          record.student_id, date, class_id, section_id, session_id, session_type || 'morning'
-        ], (err, result) => {
-          if (err) reject(err);
-          else resolve(result[0]);
+    // ✅ CRITICAL: Require school_id
+    if (!school_id) {
+        return res.status(400).json({ 
+            success: false, 
+            message: 'School ID is required' 
         });
-      });
-      
-      if (existing) {
-        // Update existing - ONLY for this session_type
-        await new Promise((resolve, reject) => {
-          db.query(
-            `UPDATE student_attendance 
-             SET attendance_status = ?, updated_by = ?, update_at = ? 
-             WHERE id = ?`,
-            [record.status, 'admin', currentDateTime, existing.id],
-            (err) => {
-              if (err) reject(err);
-              else resolve();
-            }
-          );
-        });
-        updatedCount++;
-      } else {
-        // Insert new
-        const attendance_id = await generateMasterId(db, 'student_attendance', 'ATT', 'attendance_id');
-        const month = new Date(date).getMonth() + 1;
-        const year = new Date(date).getFullYear();
-        
-        await new Promise((resolve, reject) => {
-          db.query(
-            `INSERT INTO student_attendance 
-            (attendance_id, student_id, class_id, section_id, session_id, 
-             attendance_status, date, month, year, session_type, created_at, created_by) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              attendance_id, record.student_id, class_id, section_id, session_id,
-              record.status, date, month, year, session_type || 'morning', currentDateTime, 'admin'
-            ],
-            (err) => {
-              if (err) reject(err);
-              else resolve();
-            }
-          );
-        });
-        insertedCount++;
-      }
     }
     
-    console.log(`Saved: ${insertedCount} new, ${updatedCount} updated for ${session_type}`);
-    res.json({ 
-      success: true, 
-      message: `${session_type || 'Morning'} attendance saved successfully!`, 
-      inserted: insertedCount, 
-      updated: updatedCount 
-    });
-  } catch (error) {
-    console.error('Error saving attendance:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
+    const currentDateTime = getCurrentDateTime();
+    
+    if (!attendance_list || attendance_list.length === 0) {
+        return res.status(400).json({ 
+            success: false, 
+            message: 'No attendance data provided' 
+        });
+    }
+    
+    console.log(`📊 Saving ${session_type} attendance for school:`, school_id);
+    
+    try {
+        let insertedCount = 0;
+        let updatedCount = 0;
+        
+        for (const record of attendance_list) {
+            if (!record.student_id) continue;
+            
+            // ✅ Check existing attendance with school_id
+            const checkSql = `
+                SELECT id FROM student_attendance 
+                WHERE student_id = ? 
+                  AND date = ? 
+                  AND class_id = ? 
+                  AND section_id = ? 
+                  AND session_id = ? 
+                  AND session_type = ?
+                  AND school_id = ?
+            `;
+            
+            const existing = await new Promise((resolve, reject) => {
+                db.query(checkSql, [
+                    record.student_id, date, class_id, section_id, session_id, 
+                    session_type || 'morning', school_id
+                ], (err, result) => {
+                    if (err) reject(err);
+                    else resolve(result[0]);
+                });
+            });
+            
+            if (existing) {
+                await new Promise((resolve, reject) => {
+                    db.query(
+                        `UPDATE student_attendance 
+                         SET attendance_status = ?, updated_by = ?, update_at = ? 
+                         WHERE id = ?`,
+                        [record.status, 'admin', currentDateTime, existing.id],
+                        (err) => {
+                            if (err) reject(err);
+                            else resolve();
+                        }
+                    );
+                });
+                updatedCount++;
+            } else {
+                const attendance_id = await generateMasterId(db, 'student_attendance', 'ATT', 'attendance_id');
+                const month = new Date(date).getMonth() + 1;
+                const year = new Date(date).getFullYear();
+                
+                await new Promise((resolve, reject) => {
+                    db.query(
+                        `INSERT INTO student_attendance 
+                        (attendance_id, student_id, class_id, section_id, session_id, 
+                         attendance_status, date, month, year, session_type, school_id, 
+                         created_at, created_by) 
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        [
+                            attendance_id, record.student_id, class_id, section_id, session_id,
+                            record.status, date, month, year, session_type || 'morning', school_id,
+                            currentDateTime, 'admin'
+                        ],
+                        (err) => {
+                            if (err) reject(err);
+                            else resolve();
+                        }
+                    );
+                });
+                insertedCount++;
+            }
+        }
+        
+        console.log(`✅ Saved: ${insertedCount} new, ${updatedCount} updated for ${session_type}`);
+        res.json({ 
+            success: true, 
+            message: `${session_type || 'Morning'} attendance saved successfully!`, 
+            inserted: insertedCount, 
+            updated: updatedCount 
+        });
+    } catch (error) {
+        console.error('Error saving attendance:', error);
+        res.status(500).json({ success: false, error: error.message });
+    }
 });
 // woking 
 
@@ -8359,48 +12540,128 @@ app.post('/save-attendance-session', async (req, res) => {
 // 29/05/2026
 
 // =============================================
+// GET STUDENTS FOR ATTENDANCE - FIXED WITH SCHOOL ID
+// =============================================
+// =============================================
+// GET STUDENTS FOR ATTENDANCE - COMPLETE FIXED
+// =============================================
+app.get('/erp/admin-attendance-students', (req, res) => {
+    const { class_id, section_id, session_id, school_id } = req.query;
+    
+    // ✅ REQUIRED: school_id
+    if (!school_id) {
+        return res.status(400).json({ 
+            success: false, 
+            message: 'School ID is required' 
+        });
+    }
+    
+    if (!class_id || !section_id || !session_id) {
+        return res.status(400).json({ 
+            success: false, 
+            message: 'Class, Section and Session are required' 
+        });
+    }
+    
+    console.log('📊 Fetching attendance students for school:', school_id);
+    console.log('📊 Class:', class_id, 'Section:', section_id, 'Session:', session_id);
+    
+    // ✅ FIXED: Added AND sr.school_id = sd.school_id to prevent cartesian product
+    const sql = `
+        SELECT 
+            sr.student_id,
+            sr.student_name,
+            sd.class_roll_number,
+            sr.admission_No,
+            sr.mobile_number,
+            sr.email,
+            spd.father_name,
+            spd.mother_name
+        FROM student_registration sr
+        INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+        LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
+        WHERE sd.class_id = ? 
+          AND sd.section_id = ? 
+          AND sd.session_id = ?
+          AND sr.school_id = ?
+          AND sr.status = 'Active'
+        ORDER BY sd.class_roll_number ASC
+    `;
+    
+    db.query(sql, [class_id, section_id, session_id, school_id], (err, result) => {
+        if (err) {
+            console.error('Error fetching students:', err);
+            return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+            });
+        }
+        console.log(`✅ Found ${result.length} students for school:`, school_id);
+        res.json({ success: true, data: result });
+    });
+});
+// =============================================
 // ATTENDANCE REPORT API - COMPLETE
 // =============================================
 
 // 1. DAY WISE ATTENDANCE REPORT
-app.get('/attendance-report-day', (req, res) => {
-  const { class_id, section_id, session_id, date, session_type } = req.query;
+app.get('/erp/attendance-report-day', (req, res) => {
+  const { class_id, section_id, session_id, date, session_type, school_id } = req.query;
   
-  if (!class_id || !section_id || !session_id || !date) {
-    return res.status(400).json({ success: false, message: 'Missing required parameters' });
+  // ✅ ADD SCHOOL ID VALIDATION
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
   }
   
+  if (!class_id || !section_id || !session_id || !date) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Missing required parameters' 
+    });
+  }
+  
+  // ✅ FIXED: Join with student_parent_details for father_name
   const sql = `
     SELECT 
       sr.student_id,
       sr.student_name,
-      sr.father_name,
+      spd.father_name,
+      spd.mother_name,
       sd.class_roll_number,
       a.attendance_status,
       a.session_type,
       a.date
     FROM student_registration sr
-    INNER JOIN student_details sd ON sr.student_id = sd.student_id
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
     LEFT JOIN student_attendance a ON sr.student_id = a.student_id 
       AND a.date = ?
       AND a.class_id = ?
       AND a.section_id = ?
       AND a.session_id = ?
       AND a.session_type = ?
+      AND a.school_id = ?
     WHERE sd.class_id = ? 
       AND sd.section_id = ? 
       AND sd.session_id = ?
+      AND sr.school_id = ?
       AND sr.status = 'Active'
     ORDER BY sd.class_roll_number ASC
   `;
   
   db.query(sql, [
-    date, class_id, section_id, session_id, session_type || 'morning',
-    class_id, section_id, session_id
+    date, class_id, section_id, session_id, session_type || 'morning', school_id,
+    class_id, section_id, session_id, school_id
   ], (err, result) => {
     if (err) {
-      console.error('Error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
     
     const stats = {
@@ -8412,12 +12673,16 @@ app.get('/attendance-report-day', (req, res) => {
       not_marked: result.filter(r => !r.attendance_status).length
     };
     
-    res.json({ success: true, data: result, stats });
+    res.json({ 
+      success: true, 
+      data: result, 
+      stats 
+    });
   });
 });
 
 // 2. MONTH WISE ATTENDANCE REPORT
-app.get('/attendance-report-month', (req, res) => {
+app.get('/erp/attendance-report-month', (req, res) => {
   const { class_id, section_id, session_id, month, year, session_type } = req.query;
   
   if (!class_id || !section_id || !session_id || !month || !year) {
@@ -8476,7 +12741,7 @@ app.get('/attendance-report-month', (req, res) => {
 });
 
 // 3. YEAR WISE ATTENDANCE REPORT
-app.get('/attendance-report-year', (req, res) => {
+app.get('/erp/attendance-report-year', (req, res) => {
   const { class_id, section_id, session_id, year, session_type } = req.query;
   
   if (!class_id || !section_id || !session_id || !year) {
@@ -8548,7 +12813,7 @@ app.get('/attendance-report-year', (req, res) => {
 });
 
 // 4. GET AVAILABLE YEARS FOR DROPDOWN
-app.get('/attendance-years', (req, res) => {
+app.get('/erp/attendance-years', (req, res) => {
   const sql = "SELECT DISTINCT YEAR(date) as year FROM student_attendance ORDER BY year DESC";
   
   db.query(sql, (err, result) => {
@@ -8561,7 +12826,7 @@ app.get('/attendance-years', (req, res) => {
 });
 
 // 5. GET AVAILABLE MONTHS FOR DROPDOWN
-app.get('/attendance-months', (req, res) => {
+app.get('/erp/attendance-months', (req, res) => {
   const months = [
     { value: 1, name: 'January' }, { value: 2, name: 'February' }, { value: 3, name: 'March' },
     { value: 4, name: 'April' }, { value: 5, name: 'May' }, { value: 6, name: 'June' },
@@ -8571,150 +12836,373 @@ app.get('/attendance-months', (req, res) => {
   res.json({ success: true, data: months });
 });
 
-
-
 // =============================================
 // FEE STRUCTURE API - COMPLETE
 // =============================================
-
-// GET all fee structures
-// =============================================
-// FEE STRUCTURE API - COMPLETE WITH FEE PLAN IDS
-// =============================================
-
-// GET all fee structures with class name and plan name
-app.get('/fee-structures', (req, res) => {
+// ✅ FIXED: GET fee structures with proper school_id filter
+app.get('/erp/fee-structures', function (req, res) {
+  const { school_id } = req.query;
+  
+  console.log('📊 API CALL - school_id:', school_id);
+  
+  if (!school_id) {
+    console.log('⚠️ No school_id provided');
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
   const sql = `
-    SELECT fs.*, cm.class_name, fp.fee_name as plan_name
+    SELECT 
+      fs.*,
+      cm.class_name,
+      fn.fee_name
     FROM master_fee_structure fs
     LEFT JOIN class_master cm ON fs.class_id = cm.class_id
-    LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
-    ORDER BY cm.class_name, fs.fee_name
+    LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
+    WHERE fs.school_id = ?
+    ORDER BY fs.id DESC
   `;
   
-  db.query(sql, (err, result) => {
+  db.query(sql, [school_id], function (err, result) {
     if (err) {
-      console.error('Error fetching fee structures:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('Error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching fee structures',
+        error: err.message
+      });
     }
-    res.json({ success: true, data: result });
+    
+    console.log(`✅ Found records: ${result.length}`);
+    res.json({
+      success: true,
+      data: result || []
+    });
   });
 });
 
 // GET fee structure by class
-app.get('/fee-structures/by-class/:class_id', (req, res) => {
-  const { class_id } = req.params;
-  
-  const sql = `
-    SELECT fs.*, cm.class_name, fp.fee_name as plan_name
+// GET fee structure by class
+app.get('/erp/fee-structures/by-class/:class_id', function (req, res) {
+  const class_id = req.params.class_id;
+  const { school_id } = req.query;
+
+  console.log(`🔍 Fetching fee structure for class: ${class_id}, school: ${school_id}`);
+
+  let sql = `
+    SELECT 
+      fs.*,
+      fn.fee_name
     FROM master_fee_structure fs
-    LEFT JOIN class_master cm ON fs.class_id = cm.class_id
-    LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
+    LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
     WHERE fs.class_id = ? AND fs.status = 'Active'
-    ORDER BY fs.fee_name
   `;
-  
-  db.query(sql, [class_id], (err, result) => {
+  const params = [class_id];
+
+  if (school_id) {
+    sql += ` AND fs.school_id = ?`;
+    params.push(school_id);
+  }
+
+  sql += ` ORDER BY fn.fee_name ASC`;
+
+  db.query(sql, params, function (err, result) {
     if (err) {
-      console.error('Error fetching fee structures:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Error fetching fee structure by class:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching fee structure',
+        error: err.message
+      });
     }
-    res.json({ success: true, data: result });
+
+    res.json({
+      success: true,
+      data: result || []
+    });
   });
 });
 
 // GET single fee structure
-app.get('/fee-structures/:id', (req, res) => {
-  const { id } = req.params;
-  
+// GET single fee structure
+app.get('/erp/fee-structures/:id', function (req, res) {
+  const id = req.params.id;
   const sql = `
-    SELECT fs.*, cm.class_name, fp.fee_name as plan_name
+    SELECT 
+      fs.*,
+      cm.class_name,
+      fn.fee_name
     FROM master_fee_structure fs
     LEFT JOIN class_master cm ON fs.class_id = cm.class_id
-    LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
+    LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
     WHERE fs.id = ?
   `;
   
-  db.query(sql, [id], (err, result) => {
+  db.query(sql, [id], function (err, result) {
     if (err) {
-      console.error('Error fetching fee structure:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching fee structure',
+        error: err.message
+      });
     }
-    res.json({ success: true, data: result[0] });
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Fee structure not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0]
+    });
   });
 });
 
+
 // POST - Create new fee structure
-app.post('/fee-structures', async (req, res) => {
-  const { class_id, fee_name, fee_plan_id, amount, description, status, created_by } = req.body;
+// POST - Create new fee structure
+// POST - Create new fee structure - FIXED
+// server.js - ✅ FIXED FEE STRUCTURE CREATE ENDPOINT
+
+// POST - Create new fee structure
+app.post('/erp/fee-structures', async function (req, res) {
+  const {
+    school_id,
+    class_id,
+    fee_name_id,
+    fee_plan_id,
+    amount,
+    description,
+    status,
+    created_by
+  } = req.body;
   
-  if (!class_id || !fee_name || !fee_plan_id || !amount) {
-    return res.status(400).json({ success: false, message: 'Missing required fields' });
+  console.log('📝 Creating fee structure:', { school_id, class_id, fee_name_id, amount });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!class_id || !fee_name_id || !fee_plan_id || !amount) {
+    return res.status(400).json({
+      success: false,
+      message: 'Class, Fee Name, Fee Plan and Amount are required'
+    });
   }
   
   try {
-    const fee_structure_id = await generateMasterId(db, 'master_fee_structure', 'FS', 'fee_structure_id');
+    // Check duplicate
+    const checkDuplicateSql = `
+      SELECT id FROM master_fee_structure 
+      WHERE class_id = ? AND fee_name_id = ? AND school_id = ? AND status = 'Active'
+    `;
+    
+    const duplicateCheck = await new Promise((resolve, reject) => {
+      db.query(checkDuplicateSql, [class_id, fee_name_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    if (duplicateCheck.length > 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'This fee name is already added for this class',
+        duplicate: true
+      });
+    }
+    
+    const fee_structure_id = await generateFeeStructureId(db);
     const currentDateTime = getCurrentDateTime();
     
     const sql = `
-      INSERT INTO master_fee_structure 
-      (fee_structure_id, class_id, fee_name, fee_plan_id, amount, description, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO master_fee_structure
+      (fee_structure_id, school_id, class_id, fee_name_id, fee_plan_id, 
+       amount, description, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      fee_structure_id, class_id, fee_name, fee_plan_id, amount, description || '', 
-      status || 'Active', currentDateTime, created_by || 'admin'
-    ], (err, result) => {
+      fee_structure_id, school_id, class_id, fee_name_id, fee_plan_id,
+      amount, description || '', status || 'Active', currentDateTime, created_by || 'admin'
+    ], function (err, result) {
       if (err) {
         console.error('Insert error:', err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({
+          success: false,
+          message: 'Insert failed',
+          error: err.message
+        });
       }
-      res.json({ success: true, message: 'Fee structure added successfully', data: { id: result.insertId, fee_structure_id } });
+      
+      res.json({
+        success: true,
+        message: 'Fee structure added successfully',
+        data: {
+          id: result.insertId,
+          fee_structure_id: fee_structure_id
+        }
+      });
     });
   } catch (error) {
     console.error('Server error:', error);
-    res.status(500).json({ success: false, error: error.message });
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
   }
 });
 
 // PUT - Update fee structure
-app.put('/fee-structures/:id', (req, res) => {
-  const { id } = req.params;
-  const { class_id, fee_name, fee_plan_id, amount, description, status, updated_by } = req.body;
+app.put('/erp/fee-structures/:id', function (req, res) {
+  const id = req.params.id;
+  const {
+    school_id,
+    class_id,
+    fee_name_id,
+    fee_plan_id,
+    amount,
+    description,
+    status,
+    updated_by
+  } = req.body;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
   const currentDateTime = getCurrentDateTime();
   
   const sql = `
-    UPDATE master_fee_structure 
-    SET class_id = ?, fee_name = ?, fee_plan_id = ?, amount = ?, description = ?, 
-        status = ?, updated_by = ?, updated_at = ?
-    WHERE id = ?
+    UPDATE master_fee_structure
+    SET
+      class_id = ?,
+      fee_name_id = ?,
+      fee_plan_id = ?,
+      amount = ?,
+      description = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ? AND school_id = ?
   `;
   
-  db.query(sql, [class_id, fee_name, fee_plan_id, amount, description, status, updated_by || 'admin', currentDateTime, id], (err, result) => {
+  db.query(sql, [
+    class_id, fee_name_id, fee_plan_id, amount, description,
+    status || 'Active', updated_by || 'admin', currentDateTime,
+    id, school_id
+  ], function (err, result) {
     if (err) {
       console.error('Update error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({
+        success: false,
+        message: 'Update failed',
+        error: err.message
+      });
     }
-    res.json({ success: true, message: 'Fee structure updated successfully' });
+    
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Fee structure not found or you do not have permission'
+      });
+    }
+    
+    res.json({
+      success: true,
+      message: 'Fee structure updated successfully'
+    });
   });
 });
+
+
 
 // DELETE - Delete fee structure
-app.delete('/fee-structures/:id', (req, res) => {
-  const { id } = req.params;
+
+// DELETE - Delete fee structure
+
+app.delete('/erp/fee-structures/:id', function (req, res) {
+  const id = req.params.id;
+  const { school_id } = req.query;
   
-  const sql = "DELETE FROM master_fee_structure WHERE id = ?";
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
-  db.query(sql, [id], (err, result) => {
+  const sql = "DELETE FROM master_fee_structure WHERE id = ? AND school_id = ?";
+  
+  db.query(sql, [id, school_id], function (err, result) {
     if (err) {
       console.error('Delete error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({
+        success: false,
+        message: 'Delete failed',
+        error: err.message
+      });
     }
-    res.json({ success: true, message: 'Fee structure deleted successfully' });
+    
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Fee structure not found or you do not have permission'
+      });
+    }
+    
+    res.json({
+      success: true,
+      message: 'Fee structure deleted successfully'
+    });
   });
 });
 
+
+console.log('✅ Fee Structure Master APIs loaded successfully');
+
+
+// GET fee structure summary with counts
+// GET fee structure summary with counts (optional)
+app.get('/erp/fee-structures-summary', function (req, res) {
+  const { school_id } = req.query;
+  const sql = `
+    SELECT 
+      COUNT(*) as total_fee_structures,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_fee_structures,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_fee_structures,
+      COUNT(DISTINCT class_id) as total_classes
+    FROM master_fee_structure
+    WHERE school_id = ?
+  `;
+
+  db.query(sql, [school_id], function (err, result) {
+    if (err) {
+      console.error('Error fetching fee structure summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { total_fee_structures: 0, active_fee_structures: 0, inactive_fee_structures: 0, total_classes: 0 }
+    });
+  });
+});
+
+console.log('✅ Fee Structure Master APIs loaded successfully');
 
 
 // =============================================
@@ -8722,7 +13210,7 @@ app.delete('/fee-structures/:id', (req, res) => {
 // =============================================
 
 // GET payment methods
-app.get('/payment-methods', (req, res) => {
+app.get('/erp/payment-methods', (req, res) => {
   const sql = "SELECT * FROM payment_methods WHERE status = 'Active'";
   db.query(sql, (err, result) => {
     if (err) return res.status(500).json({ success: false, error: err });
@@ -8731,7 +13219,7 @@ app.get('/payment-methods', (req, res) => {
 });
 
 // GET student payments history
-app.get('/student-payments/:student_id', (req, res) => {
+app.get('/erp/student-payments/:student_id', (req, res) => {
   const { student_id } = req.params;
   const sql = "SELECT * FROM fee_payments WHERE student_id = ? ORDER BY payment_date DESC";
   db.query(sql, [student_id], (err, result) => {
@@ -8741,7 +13229,7 @@ app.get('/student-payments/:student_id', (req, res) => {
 });
 
 // GET student due details
-app.get('/student-due/:student_id', (req, res) => {
+app.get('/erp/student-due/:student_id', (req, res) => {
   const { student_id } = req.params;
   const sql = "SELECT * FROM fee_due WHERE student_id = ?";
   db.query(sql, [student_id], (err, result) => {
@@ -8751,7 +13239,7 @@ app.get('/student-due/:student_id', (req, res) => {
 });
 
 // POST - Collect fee payment
-app.post('/collect-fee', async (req, res) => {
+app.post('/erp/collect-fee', async (req, res) => {
   const {
     student_id, class_id, section_id, session_id, amount, paid_amount,
     payment_method, transaction_id, fee_structure_id, fee_name,
@@ -8832,11 +13320,16 @@ app.post('/collect-fee', async (req, res) => {
 // =========================
 
 // GET all add-on fees (WITH CLASS NAME JOIN)
-app.get('/add-on-fees', function (req, res) {
+// GET all add-on fees with class name and fee name
+app.get('/erp/add-on-fees', function (req, res) {
   const sql = `
-    SELECT af.*, cm.class_name
+    SELECT 
+      af.*,
+      cm.class_name,
+      fn.fee_name
     FROM master_add_on_fee af
     LEFT JOIN class_master cm ON af.class_id = cm.class_id
+    LEFT JOIN master_fee_name fn ON af.fee_name_id = fn.fee_name_id
     ORDER BY af.id DESC
   `;
   
@@ -8857,13 +13350,18 @@ app.get('/add-on-fees', function (req, res) {
 });
 
 // GET add-on fees by class
-app.get('/add-on-fees/by-class/:class_id', function (req, res) {
+// GET add-on fees by class
+app.get('/erp/add-on-fees/by-class/:class_id', function (req, res) {
   const { class_id } = req.params;
   
   const sql = `
-    SELECT af.*, cm.class_name
+    SELECT 
+      af.*,
+      cm.class_name,
+      fn.fee_name
     FROM master_add_on_fee af
     LEFT JOIN class_master cm ON af.class_id = cm.class_id
+    LEFT JOIN master_fee_name fn ON af.fee_name_id = fn.fee_name_id
     WHERE af.class_id = ? AND af.status = 'Active'
     ORDER BY af.id DESC
   `;
@@ -8885,7 +13383,7 @@ app.get('/add-on-fees/by-class/:class_id', function (req, res) {
 });
 
 // GET single add-on fee by ID
-app.get('/add-on-fees/:id', function (req, res) {
+app.get('/erp/add-on-fees/:id', function (req, res) {
   const { id } = req.params;
   
   const sql = `
@@ -8912,12 +13410,13 @@ app.get('/add-on-fees/:id', function (req, res) {
 });
 
 // POST - Create new add-on fee (WITH CLASS_ID)
-app.post('/add-on-fees', async function (req, res) {
+// POST - Create new add-on fee (WITH fee_name_id)
+app.post('/erp/add-on-fees', async function (req, res) {
   const {
     school_id,
     class_id,
     month,
-    fee_name,
+    fee_name_id, // ✅ CHANGED: fee_name → fee_name_id
     amount,
     status,
     created_by
@@ -8936,7 +13435,7 @@ app.post('/add-on-fees', async function (req, res) {
       message: 'Month is required'
     });
   }
-  if (!fee_name) {
+  if (!fee_name_id) { // ✅ CHANGED: fee_name → fee_name_id
     return res.status(400).json({
       success: false,
       message: 'Fee name is required'
@@ -8955,13 +13454,13 @@ app.post('/add-on-fees', async function (req, res) {
     
     const sql = `
       INSERT INTO master_add_on_fee
-      (school_id, add_on_fee_id, class_id, month, fee_name, amount, status, created_at, created_by)
+      (school_id, add_on_fee_id, class_id, month, fee_name_id, amount, status, created_at, created_by)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(
       sql,
-      [school_id || 1, add_on_fee_id, class_id, month, fee_name, amount, status || 'Active', currentDateTime, created_by || '1'],
+      [school_id || 1, add_on_fee_id, class_id, month, fee_name_id, amount, status || 'Active', currentDateTime, created_by || '1'],
       function (err, result) {
         if (err) {
           console.error('Insert error:', err);
@@ -8994,12 +13493,13 @@ app.post('/add-on-fees', async function (req, res) {
 });
 
 // PUT - Update add-on fee (WITH CLASS_ID)
-app.put('/add-on-fees/:id', function (req, res) {
+// PUT - Update add-on fee (WITH fee_name_id)
+app.put('/erp/add-on-fees/:id', function (req, res) {
   const { id } = req.params;
   const {
     class_id,
     month,
-    fee_name,
+    fee_name_id, // ✅ CHANGED: fee_name → fee_name_id
     amount,
     status,
     updated_by
@@ -9020,7 +13520,7 @@ app.put('/add-on-fees/:id', function (req, res) {
     SET
       class_id = ?,
       month = ?,
-      fee_name = ?,
+      fee_name_id = ?,
       amount = ?,
       status = ?,
       updated_by = ?,
@@ -9030,7 +13530,7 @@ app.put('/add-on-fees/:id', function (req, res) {
   
   db.query(
     sql,
-    [class_id, month, fee_name, amount, status, updated_by || '1', currentDateTime, id],
+    [class_id, month, fee_name_id, amount, status, updated_by || '1', currentDateTime, id],
     function (err, result) {
       if (err) {
         console.error('Update error:', err);
@@ -9061,7 +13561,7 @@ app.put('/add-on-fees/:id', function (req, res) {
 });
 
 // DELETE - Delete add-on fee
-app.delete('/add-on-fees/:id', function (req, res) {
+app.delete('/erp/add-on-fees/:id', function (req, res) {
   const { id } = req.params;
   
   const sql = "DELETE FROM master_add_on_fee WHERE id = ?";
@@ -9091,7 +13591,7 @@ app.delete('/add-on-fees/:id', function (req, res) {
 });
 
 // GET add-on fees by month
-app.get('/add-on-fees/by-month/:month', function (req, res) {
+app.get('/erp/add-on-fees/by-month/:month', function (req, res) {
   const { month } = req.params;
   
   const sql = `
@@ -9126,7 +13626,7 @@ console.log('✅ Add-On Fee APIs loaded successfully with class_id support');
 // =============================================
 
 // GET student payment by month
-app.get('/student-payment-by-month', (req, res) => {
+app.get('/erp/student-payment-by-month', (req, res) => {
   const { student_id, class_id, section_id, session_id, month } = req.query;
   
   const sql = `
@@ -9146,7 +13646,7 @@ app.get('/student-payment-by-month', (req, res) => {
 });
 
 // POST - Save monthly payment
-app.post('/save-monthly-payment', async (req, res) => {
+app.post('/erp/save-monthly-payment', async (req, res) => {
   const { 
     student_id, class_id, section_id, session_id, month,
     fee_type, fee_name, amount, paid_amount, payment_date,
@@ -9243,86 +13743,82 @@ async function updateMonthlyFeeDue(student_id, class_id, section_id, session_id,
 
 // GET fee due report with month
 // GET fee due report - FIXED
-app.get('/fee-due-report', (req, res) => {
-  const { class_id, section_id, session_id, month } = req.query;
-  
-  // ✅ UPDATED: Include class_id in the query
-  const sql = `
-    SELECT 
-      fd.*,
-      sr.student_name,
-      sr.father_name,
-      sd.class_roll_number,
-      cm.class_name,
-      sm.section_name
-    FROM fee_due fd
-    INNER JOIN student_registration sr ON fd.student_id = sr.student_id
-    LEFT JOIN student_details sd ON fd.student_id = sd.student_id
-    LEFT JOIN class_master cm ON fd.class_id = cm.class_id
-    LEFT JOIN section_master sm ON fd.section_id = sm.section_id
-    WHERE fd.class_id = ? AND fd.section_id = ? AND fd.session_id = ? AND fd.month = ?
-    ORDER BY sd.class_roll_number ASC
-  `;
-  
-  db.query(sql, [class_id, section_id, session_id, month], (err, result) => {
-    if (err) {
-      console.error('Error fetching due report:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    res.json({ success: true, data: result });
-  });
-});
-// ============================================  =
-// STUDENTS WITH FEE API (For Fee Collection)
-// =============================================
+app.get('/erp/students-with-fee', (req, res) => {
+    const { class_id, section_id, session_id, school_id } = req.query;
 
-// GET all students with their fee structure
-app.get('/students-with-fee', (req, res) => {
-  const { class_id, section_id, session_id } = req.query;
-  
-  let sql = `
-    SELECT 
-      sr.student_id,
-      sr.student_name,
-      sr.father_name,
-      sd.class_roll_number,
-      sd.class_id,
-      sd.section_id,
-      sd.session_id,
-      cm.class_name,
-      sm.section_name,
-      sess.session_name
-    FROM student_registration sr
-    INNER JOIN student_details sd ON sr.student_id = sd.student_id
-    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
-    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
-    LEFT JOIN master_session sess ON sd.session_id = sess.session_id
-    WHERE sr.status = 'Active'
-  `;
-  
-  const params = [];
-  if (class_id) {
-    sql += ` AND sd.class_id = ?`;
-    params.push(class_id);
-  }
-  if (section_id) {
-    sql += ` AND sd.section_id = ?`;
-    params.push(section_id);
-  }
-  if (session_id) {
-    sql += ` AND sd.session_id = ?`;
-    params.push(session_id);
-  }
-  
-  sql += ` ORDER BY sd.class_roll_number ASC`;
-  
-  db.query(sql, params, (err, result) => {
-    if (err) {
-      console.error('Error fetching students:', err);
-      return res.status(500).json({ success: false, error: err.message });
+    console.log('📊 Students with Fee Request:', { class_id, section_id, session_id, school_id });
+
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
-    res.json({ success: true, data: result });
-  });
+
+    if (!class_id || !section_id || !session_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'Class, Section and Session are required'
+        });
+    }
+
+    // ✅ FIXED: Use INNER JOIN for main tables
+    const sql = `
+        SELECT 
+            sr.student_id,
+            sr.student_name,
+            sr.joining_date,
+            sr.admission_No,
+            sr.registration_id,
+            sr.mobile_number,
+            sr.email,
+            sr.address,
+            spd.father_name,
+            spd.mother_name,
+            spd.guardian_name,
+            spd.parent_mobile_number,
+            sd.class_roll_number,
+            sd.class_id,
+            sd.section_id,
+            sd.session_id,
+            sd.transport_required,
+            sd.distance_range,
+            sd.transport_type_id,
+            sd.hostel_required,
+            cm.class_name,
+            sm.section_name,
+            sess.session_name
+        FROM student_registration sr
+        INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+        LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
+        LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+        LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+        LEFT JOIN master_session sess ON sd.session_id = sess.session_id
+        WHERE sr.school_id = ? 
+            AND sd.class_id = ? 
+            AND sd.section_id = ? 
+            AND sd.session_id = ?
+            AND sr.status = 'Active'
+            AND sd.status = 'Active'
+        ORDER BY sd.class_roll_number ASC
+    `;
+
+    db.query(sql, [school_id, class_id, section_id, session_id], (err, result) => {
+        if (err) {
+            console.error('❌ Error fetching students:', err);
+            return res.status(500).json({ 
+                success: false, 
+                message: 'Error fetching students',
+                error: err.message 
+            });
+        }
+        
+        console.log(`✅ Found ${result.length} students for school ${school_id}`);
+        res.json({ 
+            success: true, 
+            data: result 
+        });
+    });
 });
 
 // =============================================
@@ -9331,33 +13827,219 @@ app.get('/students-with-fee', (req, res) => {
 
 // GET fee structure for a class
 // GET fee structure for a class - FIXED
-app.get('/class-fee-structure', (req, res) => {
+app.get('/erp/class-fee-structure', (req, res) => {
   const { class_id } = req.query;
-  
+
   const sql = `
-    SELECT fs.*, fp.fee_name as plan_name
+    SELECT 
+      fs.*,
+      fn.fee_name,
+      fp.fee_name as plan_name
     FROM master_fee_structure fs
+    LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
     LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
     WHERE fs.class_id = ? AND fs.status = 'Active'
-    ORDER BY fs.fee_name
+    ORDER BY fn.fee_name
   `;
-  
+
   db.query(sql, [class_id], (err, result) => {
     if (err) {
       console.error('Error fetching fee structure:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
-    console.log('Fee structure for class', class_id, ':', result.length, 'fees found');
     res.json({ success: true, data: result });
   });
 });
+
+// =============================================
+// ✅ GET STUDENT ALL MONTHS FEE DATA
+// =============================================
+app.get('/erp/student-all-months-fee/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { class_id, section_id, session_id } = req.query;
+
+  // Get joining date
+  const studentSql = "SELECT joining_date FROM student_registration WHERE student_id = ?";
+  
+  db.query(studentSql, [student_id], (err, studentResult) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    
+    const joiningDate = studentResult[0]?.joining_date || new Date().toISOString().split('T')[0];
+    const joiningMonth = new Date(joiningDate).getMonth();
+    const currentMonth = new Date().getMonth();
+    
+    const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    const months = [];
+    for (let m = joiningMonth; m <= currentMonth; m++) {
+      months.push(monthNames[m]);
+    }
+
+    const allMonthsData = [];
+    let totalAmount = 0;
+    let totalPaid = 0;
+
+    // Process each month
+    months.forEach(month => {
+      // Get regular fees
+      const regularSql = `
+        SELECT fs.fee_structure_id, fs.fee_name_id, fn.fee_name, fs.amount
+        FROM master_fee_structure fs
+        LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
+        WHERE fs.class_id = ? AND fs.status = 'Active'
+      `;
+      
+      db.query(regularSql, [class_id], (err, regularFees) => {
+        if (err) return;
+        
+        // Get add-on fees for this month
+        const addOnSql = `
+          SELECT af.add_on_fee_id, af.fee_name_id, fn.fee_name, af.amount
+          FROM master_add_on_fee af
+          LEFT JOIN master_fee_name fn ON af.fee_name_id = fn.fee_name_id
+          WHERE af.class_id = ? AND af.month = ? AND af.status = 'Active'
+        `;
+        
+        db.query(addOnSql, [class_id, month], (err, addOnFees) => {
+          if (err) return;
+          
+          // Get paid amounts
+          const paidSql = `
+            SELECT fee_name_id, fee_type, SUM(CAST(paid_amount AS DECIMAL(10,2))) as total_paid
+            FROM fee_payments
+            WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ?
+            GROUP BY fee_name_id, fee_type
+          `;
+          
+          db.query(paidSql, [student_id, class_id, section_id, session_id, month], (err, paidResults) => {
+            if (err) return;
+            
+            const paidMap = {};
+            paidResults.forEach(p => {
+              paidMap[`${p.fee_type}|${p.fee_name_id}`] = parseFloat(p.total_paid) || 0;
+            });
+            
+            const fees = [];
+            let monthTotal = 0;
+            let monthPaid = 0;
+            
+            regularFees.forEach(fee => {
+              const paidAmount = paidMap[`regular|${fee.fee_name_id}`] || 0;
+              const amount = parseFloat(fee.amount) || 0;
+              fees.push({
+                fee_name: fee.fee_name,
+                fee_type: 'regular',
+                amount: amount,
+                paid_amount: paidAmount,
+                due_amount: amount - paidAmount,
+                is_paid: paidAmount >= amount
+              });
+              monthTotal += amount;
+              monthPaid += paidAmount;
+            });
+            
+            addOnFees.forEach(fee => {
+              const paidAmount = paidMap[`add_on|${fee.fee_name_id}`] || 0;
+              const amount = parseFloat(fee.amount) || 0;
+              fees.push({
+                fee_name: fee.fee_name,
+                fee_type: 'add_on',
+                amount: amount,
+                paid_amount: paidAmount,
+                due_amount: amount - paidAmount,
+                is_paid: paidAmount >= amount
+              });
+              monthTotal += amount;
+              monthPaid += paidAmount;
+            });
+            
+            allMonthsData.push({
+              month: month,
+              fees: fees,
+              summary: {
+                total_amount: monthTotal,
+                total_paid: monthPaid,
+                total_due: monthTotal - monthPaid,
+                payment_status: monthTotal - monthPaid <= 0 ? 'Paid' : monthPaid > 0 ? 'Partial' : 'Not Paid'
+              }
+            });
+            
+            totalAmount += monthTotal;
+            totalPaid += monthPaid;
+            
+            // If all months processed, send response
+            if (allMonthsData.length === months.length) {
+              res.json({
+                success: true,
+                data: {
+                  student_id: student_id,
+                  all_months: allMonthsData,
+                  summary: {
+                    total_amount: totalAmount,
+                    total_paid: totalPaid,
+                    total_due: totalAmount - totalPaid,
+                    payment_status: totalAmount - totalPaid <= 0 ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Not Paid'
+                  }
+                }
+              });
+            }
+          });
+        });
+      });
+    });
+  });
+});
+
+// =============================================
+// ✅ GET STUDENT FULL PAYMENT HISTORY
+// =============================================
+app.get('/erp/student-full-payment-history/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { class_id, section_id, session_id } = req.query;
+  
+  const sql = `
+    SELECT * FROM fee_payments
+    WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ?
+    AND status = 'Active'
+    ORDER BY payment_date ASC
+  `;
+  
+  db.query(sql, [student_id, class_id, section_id, session_id], (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
+  });
+});
+
+// =============================================
+// ✅ GET STUDENT PAYMENT SUMMARY
+// =============================================
+app.get('/erp/student-payment-summary/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { class_id, section_id, session_id } = req.query;
+  
+  const sql = `
+    SELECT 
+      COUNT(DISTINCT CONCAT(month, year)) as total_months,
+      COUNT(*) as total_payments,
+      SUM(CAST(paid_amount AS DECIMAL(10,2))) as total_amount
+    FROM fee_payments
+    WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ?
+    AND status = 'Active'
+  `;
+  
+  db.query(sql, [student_id, class_id, section_id, session_id], (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result[0] || { total_months: 0, total_payments: 0, total_amount: 0 } });
+  });
+});
+
+
 
 // =============================================
 // STUDENT FEE SUMMARY API (For Fee Collection)
 // =============================================
 
 // GET student fee summary (Regular + Add-On)
-app.get('/student-fee-summary/:student_id', (req, res) => {
+app.get('/erp/student-fee-summary/:student_id', (req, res) => {
   const { student_id } = req.params;
   const { class_id, section_id, session_id, month } = req.query;
   
@@ -9438,37 +14120,12 @@ app.get('/student-fee-summary/:student_id', (req, res) => {
 // STUDENT PAYMENT HISTORY API
 // =============================================
 
-// GET payment history for a student by month
-app.get('/student-payment-history/:student_id', (req, res) => {
-  const { student_id } = req.params;
-  const { class_id, section_id, session_id, month } = req.query;
-  
-  let sql = `
-    SELECT * FROM fee_payments
-    WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ?
-  `;
-  let params = [student_id, class_id, section_id, session_id];
-  
-  if (month) {
-    sql += ` AND month = ?`;
-    params.push(month);
-  }
-  
-  sql += ` ORDER BY payment_date DESC`;
-  
-  db.query(sql, params, (err, result) => {
-    if (err) {
-      console.error('Error fetching payment history:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    res.json({ success: true, data: result });
-  });
-});
+
 
 
 // GET RECEIPT BY RECEIPT NUMBER (from fee_payments & school_registration)
 // =============================================
-app.get('/receipt/:receipt_number', (req, res) => {
+app.get('/erp/receipt/:receipt_number', (req, res) => {
   const { receipt_number } = req.params;
   
   const sql = `
@@ -9524,7 +14181,7 @@ app.get('/receipt/:receipt_number', (req, res) => {
 // =============================================
 // NEW API 1: GET REGULAR FEES BY CLASS
 // =============================================
-app.get('/regular-fees', (req, res) => {
+app.get('/erp/regular-fees', (req, res) => {
   const { class_id } = req.query;
   
   let sql = `
@@ -9551,7 +14208,7 @@ app.get('/regular-fees', (req, res) => {
 // =============================================
 // NEW API 2: GET ADD-ON FEES BY MONTH
 // =============================================
-app.get('/add-on-fees-by-month', (req, res) => {
+app.get('/erp/add-on-fees-by-month', (req, res) => {
   const { month } = req.query;
   
   let sql = "SELECT * FROM master_add_on_fee WHERE status = 'Active'";
@@ -9570,366 +14227,1309 @@ app.get('/add-on-fees-by-month', (req, res) => {
   });
 });
 
-// GET student fee breakdown - FIXED
-// =============================================
-// STUDENT FEE BREAKDOWN - COMPLETE SESSION
-// =============================================
-app.get('/student-fee-breakdown/:student_id', (req, res) => {
-  const { student_id } = req.params;
-  const { class_id, section_id, session_id, month } = req.query;
-  
-  // ✅ Step 1: Get student admission date and details
-  const studentSql = `
-    SELECT sr.student_id, sr.student_name, sr.admission_No, sr.joining_date,
-           sd.class_id, sd.section_id, sd.session_id
-    FROM student_registration sr
-    LEFT JOIN student_details sd ON sr.student_id = sd.student_id
-    WHERE sr.student_id = ? AND sr.status = 'Active'
-  `;
-  
-  db.query(studentSql, [student_id], (err, studentResult) => {
-    if (err) {
-      console.error('Error fetching student:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    
-    if (!studentResult || studentResult.length === 0) {
-      return res.status(404).json({ success: false, message: 'Student not found' });
-    }
-    
-    const student = studentResult[0];
-    const joiningDate = student.joining_date || new Date().toISOString().split('T')[0];
-    const joiningMonth = new Date(joiningDate).getMonth(); // 0-11
-    const currentMonth = new Date().getMonth();
-    
-    // ✅ Step 2: Get all months from joining date to current month
-    const monthsList = [];
-    const monthNames = [
-      'January', 'February', 'March', 'April', 'May', 'June',
-      'July', 'August', 'September', 'October', 'November', 'December'
-    ];
-    
-    for (let m = joiningMonth; m <= currentMonth; m++) {
-      monthsList.push(monthNames[m]);
-    }
-    
-    // If specific month requested, only that month
-    const targetMonths = month && month !== 'All' ? [month] : monthsList;
-    
-    // ✅ Step 3: Get regular fees for the class
-    const regularSql = `
-      SELECT fs.*, fp.fee_name as plan_name
-      FROM master_fee_structure fs
-      LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
-      WHERE fs.class_id = ? AND fs.status = 'Active'
-      ORDER BY fs.fee_name
-    `;
-    
-    db.query(regularSql, [class_id], (err, regularFees) => {
-      if (err) {
-        console.error('Error fetching regular fees:', err);
-        return res.status(500).json({ success: false, error: err.message });
-      }
-      
-      // ✅ Step 4: Get add-on fees for all months (class-wise)
-      const placeholders = targetMonths.map(() => '?').join(',');
-      const addOnSql = `
-        SELECT * FROM master_add_on_fee 
-        WHERE class_id = ? AND month IN (${placeholders}) AND status = 'Active'
-      `;
-      
-      db.query(addOnSql, [class_id, ...targetMonths], (err, addOnFees) => {
-        if (err) {
-          console.error('Error fetching add-on fees:', err);
-          return res.status(500).json({ success: false, error: err.message });
-        }
-        
-        // ✅ Step 5: Get all payments for this student
-        const paidSql = `
-          SELECT fee_name, fee_type, month, SUM(CAST(paid_amount AS DECIMAL(10,2))) as paid_amount
-          FROM fee_payments
-          WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? 
-          AND month IN (${placeholders}) AND status = 'Active'
-          GROUP BY fee_name, fee_type, month
-        `;
-        
-        db.query(paidSql, [student_id, class_id, section_id, session_id, ...targetMonths], (err, paidResults) => {
-          if (err) {
-            console.error('Error fetching paid amounts:', err);
-            return res.status(500).json({ success: false, error: err.message });
-          }
-          
-          // Create paid map with month key
-          const paidMap = {};
-          paidResults.forEach(p => {
-            const key = `${p.month}|${p.fee_type}|${p.fee_name}`;
-            paidMap[key] = parseFloat(p.paid_amount) || 0;
-          });
-          
-          let allFees = [];
-          let totalAmount = 0;
-          let totalPaid = 0;
-          
-          // ✅ Step 6: Calculate fees for each month
-          targetMonths.forEach(monthName => {
-            // Regular fees for this month
-            regularFees.forEach(fee => {
-              const key = `${monthName}|regular|${fee.fee_name}`;
-              const paidAmount = paidMap[key] || 0;
-              const totalAmountFee = parseFloat(fee.amount) || 0;
-              
-              allFees.push({
-                id: fee.id,
-                fee_structure_id: fee.fee_structure_id,
-                fee_name: fee.fee_name,
-                fee_type: 'regular',
-                month: monthName,
-                plan_name: fee.plan_name,
-                amount: totalAmountFee,
-                paid_amount: paidAmount,
-                due_amount: totalAmountFee - paidAmount,
-                is_paid: paidAmount >= totalAmountFee
-              });
-              
-              totalAmount += totalAmountFee;
-              totalPaid += paidAmount;
-            });
-            
-            // Add-on fees for this month
-            const monthAddOns = addOnFees.filter(f => f.month === monthName);
-            monthAddOns.forEach(fee => {
-              const key = `${monthName}|add_on|${fee.fee_name}`;
-              const paidAmount = paidMap[key] || 0;
-              const totalAmountFee = parseFloat(fee.amount) || 0;
-              
-              allFees.push({
-                id: fee.id,
-                add_on_fee_id: fee.add_on_fee_id,
-                fee_name: fee.fee_name,
-                fee_type: 'add_on',
-                month: monthName,
-                amount: totalAmountFee,
-                paid_amount: paidAmount,
-                due_amount: totalAmountFee - paidAmount,
-                is_paid: paidAmount >= totalAmountFee
-              });
-              
-              totalAmount += totalAmountFee;
-              totalPaid += paidAmount;
-            });
-          });
-          
-          const totalDue = totalAmount - totalPaid;
-          
-          // ✅ Step 7: Group by month for summary
-          const monthSummary = {};
-          targetMonths.forEach(monthName => {
-            const monthFees = allFees.filter(f => f.month === monthName);
-            const monthTotal = monthFees.reduce((sum, f) => sum + f.amount, 0);
-            const monthPaid = monthFees.reduce((sum, f) => sum + f.paid_amount, 0);
-            const monthDue = monthTotal - monthPaid;
-            
-            monthSummary[monthName] = {
-              total: monthTotal,
-              paid: monthPaid,
-              due: monthDue,
-              status: monthDue <= 0 ? 'Paid' : monthPaid > 0 ? 'Partial' : 'Not Paid'
-            };
-          });
-          
-          res.json({
-            success: true,
-            data: {
-              student_id: student.student_id,
-              student_name: student.student_name,
-              class_id: class_id,
-              section_id: section_id,
-              session_id: session_id,
-              joining_date: joiningDate,
-              months: targetMonths,
-              month_summary: monthSummary,
-              fees: allFees,
-              summary: {
-                total_amount: totalAmount,
-                total_paid: totalPaid,
-                total_due: totalDue,
-                payment_status: totalDue <= 0 ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Not Paid'
-              }
-            }
-          });
-        });
-      });
-    });
-  });
-});
-// =============================================
-// NEW API 4: SAVE BULK PAYMENT
+
+// server.js - Complete student-fee-breakdown API (FIXED - Add-on NOT included in total)
+
+// ✅ FIXED: student-fee-breakdown - Advance carry forward
+// server.js - ✅ FIXED: student-fee-breakdown with correct advance calculation
+
+
 
 // =============================================
 // SAVE BULK PAYMENT - COMPLETELY FIXED
 // =============================================
-app.post('/save-bulk-payment', async (req, res) => {
+// UPDATED API: STUDENT FEE BREAKDOWN (With fee_name_id)
+// =============================================
+
+
+// =============================================
+// UPDATED API: SAVE BULK PAYMENT (With fee_name_id)
+
+
+// server.js - ✅ FIXED save-bulk-payment ENDPOINT
+
+// server.js - ✅ FIXED save-bulk-payment
+
+// =============================================
+// server.js - ✅ FIXED: save-bulk-payment with correct advance_applied
+
+app.post('/erp/save-bulk-payment', async (req, res) => {
   const { 
-    student_id, class_id, section_id, session_id, month,
-    payments, payment_date, payment_method, receipt_number,
-    transaction_id, remarks, created_by
+    student_id, class_id, section_id, session_id, month, school_id,
+    payment_date, payment_method, receipt_number,
+    transaction_id, remarks, created_by,
+    total_amount,
+    discount_amount,
+    advance_amount,
+    late_fine_amount,
+    net_amount
   } = req.body;
-  
+
+  console.log('📊 Save Bulk Payment Request:', { 
+    student_id, class_id, section_id, session_id, month, school_id,
+    total_amount, discount_amount, advance_amount, late_fine_amount, net_amount,
+    payment_method
+  });
+
   const currentDateTime = getCurrentDateTime();
   const year = new Date().getFullYear();
   const finalReceiptNumber = receipt_number || `RCPT${Date.now()}`;
-  
-  if (!student_id || !payments || payments.length === 0) {
-    return res.status(400).json({ success: false, message: 'No payment data provided' });
+
+  if (!student_id || !total_amount || total_amount <= 0 || !payment_method) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Student ID, valid amount and payment method are required' 
+    });
   }
-  
+
   try {
-    // Step 1: Insert all payments into fee_payments
-    for (const payment of payments) {
-      if (!payment.paid_amount || payment.paid_amount <= 0) continue;
-      
-      const payment_id = await generateMasterId(db, 'fee_payments', 'PAY', 'payment_id');
-      
-      const sql = `
-        INSERT INTO fee_payments 
-        (payment_id, student_id, class_id, section_id, session_id, month, year,
-         fee_type, fee_name, fee_structure_id, add_on_fee_id, amount, paid_amount, 
-         payment_date, payment_method, receipt_number, transaction_id, remarks, 
-         status, created_at, created_by) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `;
-      
-      await new Promise((resolve, reject) => {
-        db.query(sql, [
-          payment_id, student_id, class_id, section_id, session_id, month, year,
-          payment.fee_type, payment.fee_name, payment.fee_structure_id || null, payment.add_on_fee_id || null,
-          payment.amount, payment.paid_amount, payment_date, payment_method,
-          finalReceiptNumber, transaction_id || null, remarks || null,
-          'Active', currentDateTime, created_by || 'admin'
-        ], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-    }
-    
-    // Step 2: Calculate totals from fee_payments table
-    const getTotals = () => {
-      return new Promise((resolve, reject) => {
-        const totalSql = `
-          SELECT 
-            COALESCE(SUM(CAST(paid_amount AS DECIMAL(10,2))), 0) as total_paid
-          FROM fee_payments
-          WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? 
-            AND month = ? AND status = 'Active'
-        `;
-        
-        db.query(totalSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
-          if (err) reject(err);
-          else resolve(result[0]);
-        });
-      });
-    };
-    
-    const totals = await getTotals();
-    const totalPaid = parseFloat(totals.total_paid || 0);
-    
-    // ✅ UPDATED: Get regular fee total from fee_structure with class_id
-    const getRegularTotal = () => {
-      return new Promise((resolve, reject) => {
-        const regularSql = `
-          SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
-          FROM master_fee_structure 
-          WHERE class_id = ? AND status = 'Active'
-        `;
-        db.query(regularSql, [class_id], (err, result) => {
-          if (err) reject(err);
-          else resolve(parseFloat(result[0]?.total || 0));
-        });
-      });
-    };
-    
-    // ✅ UPDATED: Get add-on fee total for month AND class
-    const getAddOnTotal = () => {
-      return new Promise((resolve, reject) => {
-        const addOnSql = `
-          SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
-          FROM master_add_on_fee 
-          WHERE class_id = ? AND month = ? AND status = 'Active'
-        `;
-        db.query(addOnSql, [class_id, month], (err, result) => {
-          if (err) reject(err);
-          else resolve(parseFloat(result[0]?.total || 0));
-        });
-      });
-    };
-    
-    const regularTotal = await getRegularTotal();
-    const addOnTotal = await getAddOnTotal();
-    const totalFee = regularTotal + addOnTotal;
-    const dueAmount = totalFee - totalPaid;
-    const status = dueAmount <= 0 ? 'Paid' : totalPaid > 0 ? 'Partial' : 'Not Paid';
-    
-    // Step 5: Update or Insert into fee_due
-    const checkSql = "SELECT id FROM fee_due WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ?";
-    
-    const existingDue = await new Promise((resolve, reject) => {
-      db.query(checkSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+    const payment_id = await generateMasterId(db, 'fee_payments', 'PAY', 'payment_id');
+
+    // ✅ GET TOTAL REGULAR FEE
+    const totalFeeSql = `
+      SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+      FROM master_fee_structure 
+      WHERE class_id = ? AND status = 'Active'
+    `;
+
+    const feeResult = await new Promise((resolve, reject) => {
+      db.query(totalFeeSql, [class_id], (err, result) => {
         if (err) reject(err);
         else resolve(result[0]);
       });
     });
+
+    const totalFee = parseFloat(feeResult?.total || 0);
+    console.log('📊 Total Regular Fee:', totalFee);
+
+    // ✅ GET PREVIOUS PAID AMOUNT FOR THIS MONTH
+    const getPreviousPaidSql = `
+      SELECT COALESCE(SUM(CAST(paid_amount AS DECIMAL(10,2))), 0) as total_paid
+      FROM fee_payments 
+      WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ? AND status = 'Active'
+    `;
+
+    const previousPaidResult = await new Promise((resolve, reject) => {
+      db.query(getPreviousPaidSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    const previousPaid = parseFloat(previousPaidResult?.total_paid || 0);
     
-    if (existingDue) {
-      // Update existing
-      const updateSql = `
-        UPDATE fee_due 
-        SET regular_fee = ?, add_on_fee = ?, total_fee = ?, 
-            paid_fee = ?, due_fee = ?, status = ?, updated_at = ?
-        WHERE id = ?
-      `;
-      await new Promise((resolve, reject) => {
-        db.query(updateSql, [regularTotal, addOnTotal, totalFee, totalPaid, dueAmount, status, currentDateTime, existingDue.id], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
-    } else {
-      // Insert new
-      const due_id = `DUE${Date.now()}`;
-      const insertSql = `
-        INSERT INTO fee_due 
-        (due_id, student_id, class_id, section_id, session_id, month, 
-         regular_fee, add_on_fee, total_fee, paid_fee, due_fee, status, 
-         created_at, created_by) 
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `;
-      await new Promise((resolve, reject) => {
-        db.query(insertSql, [
-          due_id, student_id, class_id, section_id, session_id, month,
-          regularTotal, addOnTotal, totalFee, totalPaid, dueAmount, status,
-          currentDateTime, created_by || 'admin'
-        ], (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      });
+    // ✅ CALCULATE VALUES
+    const discount = parseFloat(discount_amount) || 0;
+    const lateFine = parseFloat(late_fine_amount) || 0;
+    const paidAmount = parseFloat(total_amount) || 0;
+    
+    // ✅ NET AMOUNT = PAID - DISCOUNT + LATE FINE
+    const netAmountCalculated = paidAmount - discount + lateFine;
+    
+    // ✅ TOTAL PAID INCLUDING PREVIOUS
+    const totalPaidSoFar = previousPaid + paidAmount;
+    
+    // ✅ CALCULATE ADVANCE - TOTAL PAID - TOTAL FEE
+    let advanceCalculated = 0;
+    if (totalPaidSoFar > totalFee) {
+      advanceCalculated = totalPaidSoFar - totalFee;
     }
     
+    // ✅ DUE AMOUNT
+    const dueAmount = totalFee - totalPaidSoFar;
+    const status = dueAmount <= 0 ? 'Paid' : totalPaidSoFar > 0 ? 'Partial' : 'Not Paid';
+
+    console.log('📊 Fee Summary:');
+    console.log('  Total Regular Fee:', totalFee);
+    console.log('  Previous Paid:', previousPaid);
+    console.log('  Current Paid:', paidAmount);
+    console.log('  Total Paid:', totalPaidSoFar);
+    console.log('  Discount:', discount);
+    console.log('  Late Fine:', lateFine);
+    console.log('  Advance Calculated:', advanceCalculated);
+    console.log('  Due Amount:', dueAmount);
+    console.log('  Status:', status);
+
+    // ✅ INSERT INTO fee_payments
+    const insertSql = `
+      INSERT INTO fee_payments 
+      (payment_id, student_id, class_id, section_id, session_id, school_id, month, year,
+       paid_amount, discount_amount, advance_amount, late_fine_amount, net_amount,
+       payment_date, payment_method, receipt_number, 
+       transaction_id, remarks, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+
+    await new Promise((resolve, reject) => {
+      db.query(insertSql, [
+        payment_id, 
+        student_id, 
+        class_id || null, 
+        section_id || null, 
+        session_id || null, 
+        school_id || null,
+        month || null, 
+        year,
+        paidAmount,
+        discount,
+        advanceCalculated,  // ✅ YAHAN SAVE HOGA
+        lateFine,
+        netAmountCalculated,
+        payment_date || currentDateTime.split(' ')[0], 
+        payment_method,
+        finalReceiptNumber, 
+        transaction_id || null, 
+        remarks || null,
+        'Active', 
+        currentDateTime, 
+        created_by || 'admin'
+      ], (err) => {
+        if (err) {
+          console.error('❌ Insert error:', err);
+          reject(err);
+        } else {
+          console.log('✅ Payment inserted with advance:', advanceCalculated);
+          resolve();
+        }
+      });
+    });
+
+    // ✅ UPDATE fee_due - advance_applied ko 0 set karo (advance next month apply hoga)
+    const checkDueSql = `
+      SELECT id FROM fee_due 
+      WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ?
+    `;
+
+    const existingDue = await new Promise((resolve, reject) => {
+      db.query(checkDueSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    if (existingDue) {
+      // ✅ UPDATE EXISTING fee_due - advance_applied = 0 (kyunki advance next month apply hoga)
+      await new Promise((resolve, reject) => {
+        db.query(
+          `UPDATE fee_due 
+           SET total_fee = ?, paid_fee = ?, due_fee = ?, status = ?, 
+               discount_applied = ?, advance_applied = ?, late_fine_applied = ?,
+               updated_at = ?, updated_by = ?
+           WHERE id = ?`,
+          [totalFee, totalPaidSoFar, dueAmount, status, 
+           discount, 0, // ✅ advance_applied = 0 (next month apply hoga)
+           lateFine,
+           currentDateTime, created_by || 'admin', existingDue.id],
+          (err) => {
+            if (err) {
+              console.error('❌ Update fee_due error:', err);
+              reject(err);
+            } else {
+              console.log('✅ fee_due updated successfully with advance_applied: 0');
+              resolve();
+            }
+          }
+        );
+      });
+    } else {
+      const due_id = `DUE${Date.now()}`;
+      await new Promise((resolve, reject) => {
+        db.query(
+          `INSERT INTO fee_due 
+          (due_id, student_id, class_id, section_id, session_id, month, year, school_id,
+           total_fee, paid_fee, due_fee, status, 
+           discount_applied, advance_applied, late_fine_applied,
+           created_at, created_by) 
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            due_id, 
+            student_id, 
+            class_id, 
+            section_id, 
+            session_id, 
+            month || null, 
+            year,
+            school_id || null,
+            totalFee, 
+            totalPaidSoFar, 
+            dueAmount, 
+            status,
+            discount,
+            0, // ✅ advance_applied = 0
+            lateFine,
+            currentDateTime, 
+            created_by || 'admin'
+          ],
+          (err) => {
+            if (err) {
+              console.error('❌ Insert fee_due error:', err);
+              reject(err);
+            } else {
+              console.log('✅ fee_due inserted successfully with advance_applied: 0');
+              resolve();
+            }
+          }
+        );
+      });
+    }
+
     res.json({ 
       success: true, 
       message: 'Payment recorded successfully', 
       data: { 
         receipt_number: finalReceiptNumber,
-        total_paid: totalPaid,
-        total_due: dueAmount
+        payment_id: payment_id,
+        total_paid: totalPaidSoFar,
+        total_fee: totalFee,
+        due_amount: dueAmount,
+        discount: discount,
+        advance: advanceCalculated,
+        late_fine: lateFine,
+        net_amount: netAmountCalculated,
+        payment_status: status
       }
     });
+
   } catch (error) {
-    console.error('Error saving bulk payment:', error);
-    res.status(500).json({ success: false, error: error.message });
+    console.error('❌ Error saving payment:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Failed to record payment',
+      error: error.message 
+    });
   }
 });
+
+// server.js - ✅ COMPLETE FIXED: student-fee-breakdown
+
+// =============================================
+// STUDENT FEE BREAKDOWN - WITH HOSTEL FEE SUPPORT
+// ✅ Transport Fee + Hostel Fee both included
+// =============================================
+app.get('/erp/student-fee-breakdown/:student_id', (req, res) => {
+    const { student_id } = req.params;
+    const { class_id, section_id, session_id, month, school_id } = req.query;
+
+    console.log('📊 Fee Breakdown Request:', { student_id, class_id, section_id, session_id, month, school_id });
+
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+
+    // ✅ Step 1: Get student details
+    const studentSql = `
+        SELECT 
+            sr.joining_date,
+            sd.transport_required,
+            sd.distance_range,
+            sd.transport_type_id,
+            sd.hostel_required,
+            sd.hostel_id,
+            sd.hostel_room_no
+        FROM student_registration sr
+        INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+        WHERE sr.student_id = ? AND sr.school_id = ?
+    `;
+
+    db.query(studentSql, [student_id, school_id], (err, studentResult) => {
+        if (err) {
+            console.error('❌ Error:', err);
+            return res.status(500).json({ success: false, error: err.message });
+        }
+
+        if (studentResult.length === 0) {
+            return res.status(404).json({ success: false, message: 'Student not found' });
+        }
+
+        const student = studentResult[0];
+        const joiningDate = student.joining_date;
+        const transportRequired = student.transport_required === 'Yes';
+        const distanceRange = student.distance_range || '';
+        const hostelRequired = student.hostel_required === 'Yes';
+        const hostelId = student.hostel_id || '';
+
+        const allMonths = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+        const joinMonthIndex = joiningDate ? allMonths.indexOf(new Date(joiningDate).toLocaleString('default', { month: 'long' })) : 0;
+        const requestedMonthIndex = allMonths.indexOf(month);
+        const currentMonthIndex = new Date().getMonth();
+
+        if (joinMonthIndex > requestedMonthIndex) {
+            return res.json({
+                success: true,
+                data: {
+                    student_id: student_id,
+                    fees: [],
+                    summary: {
+                        total_amount: 0,
+                        total_paid: 0,
+                        total_due: 0,
+                        previous_due: 0,
+                        total_advance: 0,
+                        total_discount: 0,
+                        total_late_fine: 0,
+                        transport_fee: 0,
+                        hostel_fee: 0,
+                        payment_status: 'Not Applicable',
+                        due_breakdown: []
+                    }
+                }
+            });
+        }
+
+        // ✅ Step 2: Get regular fees
+        const feeSql = `
+            SELECT 
+                fs.fee_structure_id,
+                fs.fee_name_id,
+                fn.fee_name,
+                fs.amount,
+                fs.fee_plan_id,
+                fp.fee_name as plan_name
+            FROM master_fee_structure fs
+            INNER JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
+            LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
+            WHERE fs.class_id = ? AND fs.school_id = ? AND fs.status = 'Active'
+            ORDER BY fn.fee_name
+        `;
+
+        db.query(feeSql, [class_id, school_id], (err, feeResult) => {
+            if (err) {
+                console.error('❌ Error:', err);
+                return res.status(500).json({ success: false, error: err.message });
+            }
+
+            let allFees = [];
+            let monthlyFee = 0;
+
+            feeResult.forEach(fee => {
+                const amount = parseFloat(fee.amount) || 0;
+                allFees.push({
+                    fee_structure_id: fee.fee_structure_id,
+                    fee_name_id: fee.fee_name_id,
+                    fee_name: fee.fee_name,
+                    fee_type: 'regular',
+                    amount: amount,
+                    paid_amount: 0,
+                    due_amount: amount,
+                    is_paid: false,
+                    plan_name: fee.plan_name
+                });
+                monthlyFee += amount;
+            });
+
+            // ✅ Step 3: Get add-on fees
+            const addOnSql = `
+                SELECT 
+                    af.add_on_fee_id,
+                    af.fee_name_id,
+                    fn.fee_name,
+                    af.amount
+                FROM master_add_on_fee af
+                INNER JOIN master_fee_name fn ON af.fee_name_id = fn.fee_name_id
+                WHERE af.class_id = ? AND af.month = ? AND af.school_id = ? AND af.status = 'Active'
+            `;
+
+            db.query(addOnSql, [class_id, month, school_id], (err, addOnResult) => {
+                if (err) {
+                    console.error('Error fetching add-on fees:', err);
+                }
+
+                let addOnTotal = 0;
+                if (addOnResult && addOnResult.length > 0) {
+                    addOnResult.forEach(fee => {
+                        const amount = parseFloat(fee.amount) || 0;
+                        allFees.push({
+                            add_on_fee_id: fee.add_on_fee_id,
+                            fee_name_id: fee.fee_name_id,
+                            fee_name: fee.fee_name,
+                            fee_type: 'add_on',
+                            amount: amount,
+                            paid_amount: 0,
+                            due_amount: amount,
+                            is_paid: false
+                        });
+                        addOnTotal += amount;
+                    });
+                }
+
+                // ✅ Step 4: Get transport fee (if applicable)
+                let transportFeeAmount = 0;
+
+                const proceedAfterTransport = () => {
+                    // ✅ Step 5: Get hostel fee (if applicable) - INNER JOIN with master_hostels
+                    let hostelFeeAmount = 0;
+
+                    const proceedAfterHostel = () => {
+                        // ✅ Step 6: Calculate totals & get payments
+                        const totalMonthlyFee = monthlyFee + addOnTotal + transportFeeAmount + hostelFeeAmount;
+
+                        const allPaymentsSql = `
+                            SELECT 
+                                month,
+                                COALESCE(SUM(paid_amount), 0) as paid_amount,
+                                COALESCE(SUM(discount_amount), 0) as discount_amount,
+                                COALESCE(SUM(late_fine_amount), 0) as late_fine_amount,
+                                COALESCE(SUM(advance_amount), 0) as advance_amount
+                            FROM fee_payments
+                            WHERE student_id = ? 
+                                AND class_id = ? 
+                                AND section_id = ? 
+                                AND session_id = ? 
+                                AND school_id = ?
+                                AND status = 'Active'
+                            GROUP BY month
+                        `;
+
+                        db.query(allPaymentsSql, [student_id, class_id, section_id, session_id, school_id], (err, allPayments) => {
+                            if (err) {
+                                console.error('❌ Error:', err);
+                                return res.status(500).json({ success: false, error: err.message });
+                            }
+
+                            let totalPaidAllMonths = 0;
+                            let totalDiscountAllMonths = 0;
+                            let totalLateFineAllMonths = 0;
+                            let totalAdvanceFromDB = 0;
+                            let previousDueTotal = 0;
+                            let dueBreakdown = [];
+
+                            allPayments.forEach(p => {
+                                totalPaidAllMonths += parseFloat(p.paid_amount) || 0;
+                                totalDiscountAllMonths += parseFloat(p.discount_amount) || 0;
+                                totalLateFineAllMonths += parseFloat(p.late_fine_amount) || 0;
+                                totalAdvanceFromDB += parseFloat(p.advance_amount) || 0;
+                            });
+
+                            for (let m = joinMonthIndex; m < requestedMonthIndex; m++) {
+                                const monthName = allMonths[m];
+                                const payment = allPayments.find(p => p.month === monthName);
+                                
+                                let monthPaid = 0;
+                                let monthDiscount = 0;
+                                let monthLateFine = 0;
+                                
+                                if (payment) {
+                                    monthPaid = parseFloat(payment.paid_amount) || 0;
+                                    monthDiscount = parseFloat(payment.discount_amount) || 0;
+                                    monthLateFine = parseFloat(payment.late_fine_amount) || 0;
+                                }
+
+                                const monthNetPayable = totalMonthlyFee - monthDiscount + monthLateFine;
+                                const monthDue = monthNetPayable - monthPaid;
+
+                                if (monthDue > 0) {
+                                    previousDueTotal += monthDue;
+                                    dueBreakdown.push({
+                                        month: monthName,
+                                        amount: monthDue
+                                    });
+                                }
+                            }
+
+                            const currentMonthPayment = allPayments.find(p => p.month === month);
+                            let totalPaidCurrentMonth = 0;
+                            let totalDiscountCurrentMonth = 0;
+                            let totalLateFineCurrentMonth = 0;
+                            
+                            if (currentMonthPayment) {
+                                totalPaidCurrentMonth = parseFloat(currentMonthPayment.paid_amount) || 0;
+                                totalDiscountCurrentMonth = parseFloat(currentMonthPayment.discount_amount) || 0;
+                                totalLateFineCurrentMonth = parseFloat(currentMonthPayment.late_fine_amount) || 0;
+                            }
+
+                            let finalAdvance = 0;
+                            const totalMonths = requestedMonthIndex - joinMonthIndex + 1;
+                            const totalFeeAllMonths = totalMonthlyFee * totalMonths;
+                            
+                            if (totalAdvanceFromDB > 0) {
+                                finalAdvance = totalAdvanceFromDB;
+                            }
+                            
+                            if (totalPaidAllMonths > totalFeeAllMonths) {
+                                finalAdvance = totalPaidAllMonths - totalFeeAllMonths;
+                            }
+
+                            let totalDue = 0;
+                            const currentMonthNetPayable = totalMonthlyFee - totalDiscountCurrentMonth + totalLateFineCurrentMonth;
+                            const currentMonthDue = currentMonthNetPayable - totalPaidCurrentMonth;
+                            
+                            if (currentMonthDue > 0) {
+                                totalDue = currentMonthDue;
+                            }
+                            if (previousDueTotal > 0) {
+                                totalDue = totalDue + previousDueTotal;
+                            }
+                            
+                            if (finalAdvance > 0 && totalDue > 0) {
+                                const advanceUsed = Math.min(finalAdvance, totalDue);
+                                totalDue = totalDue - advanceUsed;
+                                finalAdvance = finalAdvance - advanceUsed;
+                            }
+                            
+                            if (totalDue < 0) totalDue = 0;
+
+                            let paymentStatus = 'Not Paid';
+                            if (requestedMonthIndex > currentMonthIndex) {
+                                paymentStatus = 'Future Month';
+                            } else if (totalDue <= 0 && totalPaidCurrentMonth > 0) {
+                                paymentStatus = 'Paid';
+                            } else if (totalPaidCurrentMonth > 0 && totalDue > 0) {
+                                paymentStatus = 'Partial';
+                            } else if (totalDue <= 0 && totalPaidCurrentMonth === 0) {
+                                paymentStatus = 'Not Paid';
+                            }
+
+                            console.log('📊 Final Summary:');
+                            console.log('  Regular Fee:', monthlyFee);
+                            console.log('  Add-On Fee:', addOnTotal);
+                            console.log('  Transport Fee:', transportFeeAmount);
+                            console.log('  Hostel Fee:', hostelFeeAmount);
+                            console.log('  Total Monthly Fee:', totalMonthlyFee);
+                            console.log('  Total Paid:', totalPaidCurrentMonth);
+                            console.log('  Previous Due:', previousDueTotal);
+                            console.log('  Advance Available:', finalAdvance);
+                            console.log('  Total Due:', totalDue);
+                            console.log('  Status:', paymentStatus);
+
+                            res.json({
+                                success: true,
+                                data: {
+                                    student_id: student_id,
+                                    class_id: class_id,
+                                    section_id: section_id,
+                                    session_id: session_id,
+                                    month: month,
+                                    joining_date: joiningDate,
+                                    fees: allFees,
+                                    summary: {
+                                        total_amount: monthlyFee + addOnTotal,
+                                        total_paid: totalPaidCurrentMonth,
+                                        total_due: totalDue,
+                                        previous_due: previousDueTotal,
+                                        total_advance: finalAdvance,
+                                        total_discount: totalDiscountCurrentMonth,
+                                        total_late_fine: totalLateFineCurrentMonth,
+                                        transport_fee: transportFeeAmount,
+                                        hostel_fee: hostelFeeAmount,   // ✅ HOSTEL FEE INCLUDED
+                                        payment_status: paymentStatus,
+                                        due_breakdown: dueBreakdown
+                                    }
+                                }
+                            });
+                        });
+                    };
+
+                    // ✅ Fetch hostel fee if hostel required
+                    if (hostelRequired && hostelId) {
+                        const hostelSql = `
+                            SELECT 
+                                h.hostel_name,
+                                h.hostel_fee
+                            FROM master_hostels h
+                            INNER JOIN student_details sd ON sd.hostel_id = h.hostel_id 
+                                AND sd.school_id = h.school_id
+                            WHERE h.hostel_id = ? 
+                                AND h.school_id = ? 
+                                AND h.status = 'Active'
+                                AND sd.hostel_required = 'Yes'
+                                AND sd.student_id = ?
+                            LIMIT 1
+                        `;
+
+                        db.query(hostelSql, [hostelId, school_id, student_id], (err, hostelResult) => {
+                            if (err) {
+                                console.error('Error fetching hostel fee:', err);
+                            } else if (hostelResult && hostelResult.length > 0) {
+                                hostelFeeAmount = parseFloat(hostelResult[0].hostel_fee) || 0;
+                                
+                                if (hostelFeeAmount > 0) {
+                                    allFees.push({
+                                        fee_structure_id: 'hostel_fee',
+                                        fee_name_id: 'hostel_fee',
+                                        fee_name: `Hostel Fee (${hostelResult[0].hostel_name})`,
+                                        fee_type: 'hostel',
+                                        amount: hostelFeeAmount,
+                                        paid_amount: 0,
+                                        due_amount: hostelFeeAmount,
+                                        is_paid: false,
+                                        hostel_name: hostelResult[0].hostel_name
+                                    });
+                                    console.log('✅ Hostel fee added:', hostelFeeAmount);
+                                }
+                            }
+                            proceedAfterHostel();
+                        });
+                    } else {
+                        proceedAfterHostel();
+                    }
+                };
+
+                // ✅ Fetch transport fee if transport required
+                if (transportRequired && distanceRange) {
+                    const transportSql = `
+                        SELECT amount 
+                        FROM transport_fee_master 
+                        WHERE distance_range = ? AND school_id = ? AND status = 'Active'
+                        LIMIT 1
+                    `;
+
+                    db.query(transportSql, [distanceRange, school_id], (err, transportResult) => {
+                        if (err) {
+                            console.error('Error fetching transport fee:', err);
+                        } else if (transportResult && transportResult.length > 0) {
+                            transportFeeAmount = parseFloat(transportResult[0].amount) || 0;
+                            
+                            if (transportFeeAmount > 0) {
+                                allFees.push({
+                                    fee_structure_id: 'transport_fee',
+                                    fee_name_id: 'transport_fee',
+                                    fee_name: `Transport Fee (${distanceRange})`,
+                                    fee_type: 'transport',
+                                    amount: transportFeeAmount,
+                                    paid_amount: 0,
+                                    due_amount: transportFeeAmount,
+                                    is_paid: false,
+                                    distance_range: distanceRange
+                                });
+                                console.log('✅ Transport fee added:', transportFeeAmount);
+                            }
+                        }
+                        proceedAfterTransport();
+                    });
+                } else {
+                    proceedAfterTransport();
+                }
+            });
+        });
+    });
+});
+
+// SAVE BULK PAYMENT V3 - FIXED
+// =============================================
+app.post('/erp/save-bulk-payment-v3', async (req, res) => {
+  const { 
+    student_id, class_id, section_id, session_id, month, school_id,
+    payment_date, payment_method, receipt_number,
+    transaction_id, remarks, created_by,
+    total_amount, discount_amount, late_fine_amount,
+    previous_due_paid, advance_used, new_advance, new_due
+  } = req.body;
+
+  console.log('📊 Save Payment V3:', { 
+    student_id, month, total_amount, discount_amount, 
+    late_fine_amount, previous_due_paid, advance_used, 
+    new_advance, new_due 
+  });
+
+  const currentDateTime = getCurrentDateTime();
+  const year = new Date().getFullYear();
+
+  if (!student_id || !total_amount || total_amount <= 0) {
+    return res.status(400).json({ success: false, message: 'Valid amount required' });
+  }
+
+  try {
+    const payment_id = await generateMasterId(db, 'fee_payments', 'PAY', 'payment_id');
+
+    // ✅ Get total fee for this month
+    const feeSql = `
+      SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+      FROM master_fee_structure 
+      WHERE class_id = ? AND status = 'Active'
+    `;
+    const feeResult = await new Promise((resolve, reject) => {
+      db.query(feeSql, [class_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+    const totalFee = parseFloat(feeResult?.total || 0);
+
+    console.log('💰 Total Fee:', totalFee);
+
+    // ✅ Get previous paid for this month
+    const prevSql = `
+      SELECT 
+        COALESCE(SUM(paid_amount), 0) as paid,
+        COALESCE(SUM(discount_amount), 0) as discount,
+        COALESCE(SUM(late_fine_amount), 0) as late_fine
+      FROM fee_payments
+      WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ? AND status = 'Active'
+    `;
+    const prevResult = await new Promise((resolve, reject) => {
+      db.query(prevSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    const prevPaid = parseFloat(prevResult?.paid || 0);
+    const prevDiscount = parseFloat(prevResult?.discount || 0);
+    const prevLateFine = parseFloat(prevResult?.late_fine || 0);
+
+    const paidAmount = parseFloat(total_amount);
+    const discount = parseFloat(discount_amount) || 0;
+    const lateFine = parseFloat(late_fine_amount) || 0;
+
+    const totalPaidSoFar = prevPaid + paidAmount;
+    const totalDiscountSoFar = prevDiscount + discount;
+    const totalLateFineSoFar = prevLateFine + lateFine;
+
+    console.log('💰 Total Paid So Far:', totalPaidSoFar);
+
+    // ✅ 🔥 CRITICAL: Get previous due from ALL previous months
+    const prevDueSql = `
+      SELECT 
+        COALESCE(SUM(due_fee), 0) as previous_due,
+        COALESCE(SUM(advance_applied), 0) as previous_advance
+      FROM fee_due
+      WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month < ?
+    `;
+    const prevDueResult = await new Promise((resolve, reject) => {
+      db.query(prevDueSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    let previousDue = parseFloat(prevDueResult?.previous_due || 0);
+    let previousAdvance = parseFloat(prevDueResult?.previous_advance || 0);
+
+    console.log('📋 Previous Due:', previousDue);
+    console.log('💎 Previous Advance:', previousAdvance);
+
+    // ✅ Also check fee_payments for previous months pending due
+    const prevPendingSql = `
+      SELECT 
+        month,
+        COALESCE(SUM(paid_amount), 0) as paid,
+        COALESCE(SUM(discount_amount), 0) as discount,
+        COALESCE(SUM(late_fine_amount), 0) as late_fine
+      FROM fee_payments
+      WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month < ? AND status = 'Active'
+      GROUP BY month
+    `;
+    const prevPendingResult = await new Promise((resolve, reject) => {
+      db.query(prevPendingSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+
+    let calculatedPreviousDue = 0;
+    if (prevPendingResult && prevPendingResult.length > 0) {
+      prevPendingResult.forEach(row => {
+        const monthTotal = totalFee;
+        const monthPaid = parseFloat(row.paid || 0);
+        const monthDiscount = parseFloat(row.discount || 0);
+        const monthLateFine = parseFloat(row.late_fine || 0);
+        
+        const monthNetPayable = monthTotal - monthDiscount + monthLateFine;
+        const monthDue = monthNetPayable - monthPaid;
+        
+        if (monthDue > 0) {
+          calculatedPreviousDue += monthDue;
+        }
+      });
+    }
+
+    // ✅ Final previous due
+    const finalPreviousDue = Math.max(previousDue, calculatedPreviousDue);
+    console.log('✅ Final Previous Due:', finalPreviousDue);
+
+    // ✅ Calculate net payable
+    const netPayable = totalFee - totalDiscountSoFar + totalLateFineSoFar + finalPreviousDue - previousAdvance;
+    
+    let finalAdvance = 0;
+    let finalDue = 0;
+
+    if (totalPaidSoFar > netPayable) {
+      finalAdvance = totalPaidSoFar - netPayable;
+    } else if (totalPaidSoFar < netPayable) {
+      finalDue = netPayable - totalPaidSoFar;
+    }
+
+    console.log('📊 Final Calculation:');
+    console.log('  Net Payable:', netPayable);
+    console.log('  Final Due:', finalDue);
+    console.log('  Final Advance:', finalAdvance);
+
+    let status = 'Partial';
+    if (finalDue <= 0 && finalAdvance === 0) status = 'Paid';
+    else if (finalAdvance > 0) status = 'Advance';
+    else if (totalPaidSoFar > 0) status = 'Partial';
+    else status = 'Not Paid';
+
+    // ✅ Insert payment
+    const insertSql = `
+      INSERT INTO fee_payments 
+      (payment_id, student_id, class_id, section_id, session_id, school_id, month, year,
+       paid_amount, discount_amount, advance_amount, late_fine_amount,
+       advance_used, previous_due,
+       payment_date, payment_method, receipt_number, transaction_id, remarks, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+
+    await new Promise((resolve, reject) => {
+      db.query(insertSql, [
+        payment_id, student_id, class_id, section_id, session_id, school_id,
+        month, year, paidAmount, discount, finalAdvance, lateFine,
+        advance_used || 0, finalPreviousDue,
+        payment_date, payment_method, receipt_number, transaction_id, remarks,
+        status, currentDateTime, created_by || 'admin'
+      ], (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
+    // ✅ Update fee_due
+    const checkDueSql = "SELECT id FROM fee_due WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ?";
+    const existingDue = await new Promise((resolve, reject) => {
+      db.query(checkDueSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    if (existingDue) {
+      await new Promise((resolve, reject) => {
+        db.query(
+          `UPDATE fee_due SET total_fee = ?, paid_fee = ?, due_fee = ?, status = ?,
+           discount_applied = ?, advance_applied = ?, late_fine_applied = ?,
+           updated_at = ?, updated_by = ? WHERE id = ?`,
+          [totalFee, totalPaidSoFar, finalDue, status, totalDiscountSoFar, finalAdvance, totalLateFineSoFar,
+           currentDateTime, created_by || 'admin', existingDue.id],
+          (err) => { if (err) reject(err); else resolve(); }
+        );
+      });
+    } else {
+      const due_id = `DUE${Date.now()}`;
+      await new Promise((resolve, reject) => {
+        db.query(
+          `INSERT INTO fee_due (due_id, student_id, class_id, section_id, session_id, month, year, school_id,
+            total_fee, paid_fee, due_fee, status, discount_applied, advance_applied, late_fine_applied,
+            created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [due_id, student_id, class_id, section_id, session_id, month, year, school_id,
+           totalFee, totalPaidSoFar, finalDue, status, totalDiscountSoFar, finalAdvance, totalLateFineSoFar,
+           currentDateTime, created_by || 'admin'],
+          (err) => { if (err) reject(err); else resolve(); }
+        );
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Payment recorded successfully',
+      data: {
+        receipt_number,
+        payment_id,
+        total_paid: totalPaidSoFar,
+        total_fee: totalFee,
+        final_due: finalDue,
+        final_advance: finalAdvance,
+        discount: totalDiscountSoFar,
+        late_fine: totalLateFineSoFar,
+        payment_status: status,
+        new_advance: finalAdvance,
+        new_due: finalDue
+      }
+    });
+
+  } catch (error) {
+    console.error('❌ Error:', error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+// =============================================
+// FEE DUE REPORT - WITH PARTIAL STATUS
+// =============================================
+// =============================================
+// FEE DUE REPORT - FIXED (No sr.father_name)
+// =============================================
+app.get('/erp/fee-due-report', (req, res) => {
+  const { class_id, section_id, session_id, month, school_id } = req.query;
+
+  console.log('📊 Fee Due Report Request:', { class_id, section_id, session_id, month, school_id });
+
+  if (!class_id || !section_id || !session_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'Class, Section and Session are required'
+    });
+  }
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  // ✅ FIXED: Removed sr.father_name - using spd.father_name instead
+  const sql = `
+    SELECT 
+      sr.student_id,
+      sr.student_name,
+      sr.joining_date,
+      sr.registration_id,
+      sr.admission_No,
+      spd.father_name,
+      spd.mother_name,
+      sd.class_roll_number,
+      sd.transport_required,
+      sd.distance_range,
+      cm.class_name,
+      sm.section_name,
+      sess.session_name,
+      COALESCE(
+        (SELECT SUM(CAST(amount AS DECIMAL(10,2))) 
+         FROM master_fee_structure 
+         WHERE class_id = sd.class_id AND school_id = ? AND status = 'Active'), 0
+      ) as regular_fee,
+      COALESCE(
+        (SELECT CAST(amount AS DECIMAL(10,2)) 
+         FROM transport_fee_master 
+         WHERE distance_range = sd.distance_range AND school_id = ? AND status = 'Active'), 0
+      ) as transport_fee,
+      COALESCE(
+        (SELECT SUM(CAST(amount AS DECIMAL(10,2))) 
+         FROM master_fee_structure 
+         WHERE class_id = sd.class_id AND school_id = ? AND status = 'Active'), 0
+      ) + COALESCE(
+        (SELECT CAST(amount AS DECIMAL(10,2)) 
+         FROM transport_fee_master 
+         WHERE distance_range = sd.distance_range AND school_id = ? AND status = 'Active'), 0
+      ) as total_fee,
+      COALESCE(
+        (SELECT SUM(CAST(paid_amount AS DECIMAL(10,2))) 
+         FROM fee_payments 
+         WHERE student_id = sr.student_id 
+           AND class_id = sd.class_id 
+           AND section_id = sd.section_id 
+           AND session_id = sd.session_id 
+           AND month = ?
+           AND school_id = ?
+           AND status = 'Active'), 0
+      ) as paid_fee,
+      COALESCE(
+        (SELECT SUM(CAST(discount_amount AS DECIMAL(10,2))) 
+         FROM fee_payments 
+         WHERE student_id = sr.student_id 
+           AND class_id = sd.class_id 
+           AND section_id = sd.section_id 
+           AND session_id = sd.session_id 
+           AND month = ?
+           AND school_id = ?
+           AND status = 'Active'), 0
+      ) as discount_fee,
+      COALESCE(
+        (SELECT SUM(CAST(late_fine_amount AS DECIMAL(10,2))) 
+         FROM fee_payments 
+         WHERE student_id = sr.student_id 
+           AND class_id = sd.class_id 
+           AND section_id = sd.section_id 
+           AND session_id = sd.session_id 
+           AND month = ?
+           AND school_id = ?
+           AND status = 'Active'), 0
+      ) as late_fine_fee
+    FROM student_registration sr
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
+    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+    LEFT JOIN master_session sess ON sd.session_id = sess.session_id
+    WHERE sd.class_id = ? 
+      AND sd.section_id = ? 
+      AND sd.session_id = ?
+      AND sr.school_id = ?
+      AND sr.status = 'Active'
+      AND sd.status = 'Active'
+    ORDER BY sd.class_roll_number ASC
+  `;
+
+  // Parameters in order of ? placeholders
+  const params = [
+    school_id, // for regular_fee
+    school_id, // for transport_fee
+    school_id, // for total_fee (first)
+    school_id, // for total_fee (second)
+    month,     // for paid_fee month
+    school_id, // for paid_fee school_id
+    month,     // for discount_fee month
+    school_id, // for discount_fee school_id
+    month,     // for late_fine_fee month
+    school_id, // for late_fine_fee school_id
+    class_id,  // WHERE clause
+    section_id,
+    session_id,
+    school_id
+  ];
+
+  console.log('📝 SQL Params:', params);
+
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching due report:', err);
+      return res.status(500).json({ 
+        success: false, 
+        message: 'Error fetching due report',
+        error: err.message 
+      });
+    }
+
+    console.log(`✅ Found ${result.length} students`);
+
+    // Process the data to calculate due fee
+    const processedData = result.map(item => {
+      const regularFee = parseFloat(item.regular_fee) || 0;
+      const transportFee = parseFloat(item.transport_fee) || 0;
+      const totalFee = parseFloat(item.total_fee) || 0;
+      const paidFee = parseFloat(item.paid_fee) || 0;
+      const discountFee = parseFloat(item.discount_fee) || 0;
+      const lateFineFee = parseFloat(item.late_fine_fee) || 0;
+      
+      // Calculate due fee
+      const dueFee = totalFee - paidFee + lateFineFee - discountFee;
+      const finalDue = dueFee > 0 ? dueFee : 0;
+
+      let status = 'Not Paid';
+      if (finalDue <= 0 && paidFee > 0) {
+        status = 'Paid';
+      } else if (paidFee > 0 && finalDue > 0) {
+        status = 'Partial';
+      }
+
+      return {
+        ...item,
+        regular_fee: regularFee,
+        transport_fee: transportFee,
+        total_fee: totalFee,
+        paid_fee: paidFee,
+        discount_fee: discountFee,
+        late_fine_fee: lateFineFee,
+        due_fee: finalDue,
+        status: status
+      };
+    });
+
+    res.json({ 
+      success: true, 
+      data: processedData 
+    });
+  });
+});
+
+// =============================================
+// =============================================
+// STUDENT PAYMENT HISTORY - WITH DUE AMOUNT
+// =============================================
+// STUDENT PAYMENT HISTORY - FIXED (NO GROUP BY ERROR)
+// =============================================
+// =============================================
+// STUDENT PAYMENT HISTORY - FIXED FOR ONLY_FULL_GROUP_BY
+// =============================================
+app.get('/erp/student-payment-history/:student_id', (req, res) => {
+    const { student_id } = req.params;
+    const { class_id, section_id, session_id, month, school_id } = req.query;
+
+    console.log('📊 Payment History Request:', {
+        student_id,
+        class_id,
+        section_id,
+        session_id,
+        month,
+        school_id
+    });
+
+    // ✅ CRITICAL: Validate school_id
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+
+    // ✅ ✅ ✅ FIXED: Added all non-aggregated columns to GROUP BY
+    let sql = `
+        SELECT 
+            fp.id,
+            fp.payment_id,
+            fp.student_id,
+            fp.class_id,
+            fp.section_id,
+            fp.session_id,
+            fp.school_id,
+            fp.month,
+            fp.year,
+            fp.paid_amount,
+            fp.discount_amount,
+            fp.advance_amount,
+            fp.advance_from_previous,
+            fp.due_amount,
+            fp.late_fine_amount,
+            fp.transport_fee,
+            fp.net_amount,
+            fp.payment_date,
+            fp.payment_method,
+            fp.receipt_number,
+            fp.transaction_id,
+            fp.remarks,
+            fp.status,
+            fp.created_at,
+            fp.created_by,
+            fp.fee_name_id,
+            fp.total_original_amount,
+            fp.fee_details,
+            fn.fee_name as fee_name_text,
+            sr.student_name,
+            cm.class_name,
+            sm.section_name,
+            sess.session_name
+        FROM fee_payments fp
+        INNER JOIN student_registration sr ON fp.student_id = sr.student_id AND fp.school_id = sr.school_id
+        LEFT JOIN master_fee_name fn ON fp.fee_name_id = fn.fee_name_id
+        LEFT JOIN class_master cm ON fp.class_id = cm.class_id
+        LEFT JOIN section_master sm ON fp.section_id = sm.section_id
+        LEFT JOIN master_session sess ON fp.session_id = sess.session_id
+        WHERE fp.student_id = ? 
+            AND fp.status = 'Active'
+            AND fp.school_id = ?
+    `;
+
+    let params = [student_id, school_id];
+
+    // Optional filters
+    if (class_id) {
+        sql += ` AND fp.class_id = ?`;
+        params.push(class_id);
+    }
+    if (section_id) {
+        sql += ` AND fp.section_id = ?`;
+        params.push(section_id);
+    }
+    if (session_id) {
+        sql += ` AND fp.session_id = ?`;
+        params.push(session_id);
+    }
+    if (month) {
+        sql += ` AND fp.month = ?`;
+        params.push(month);
+    }
+
+    // ✅ ✅ ✅ CRITICAL FIX: Group by ALL selected non-aggregated columns
+    sql += `
+        GROUP BY 
+            fp.id, fp.payment_id, fp.student_id, fp.class_id, fp.section_id, 
+            fp.session_id, fp.school_id, fp.month, fp.year, fp.paid_amount, 
+            fp.discount_amount, fp.advance_amount, fp.advance_from_previous, 
+            fp.due_amount, fp.late_fine_amount, fp.transport_fee, fp.net_amount,
+            fp.payment_date, fp.payment_method, fp.receipt_number, fp.transaction_id, 
+            fp.remarks, fp.status, fp.created_at, fp.created_by, fp.fee_name_id,
+            fp.total_original_amount, fp.fee_details,
+            fn.fee_name, sr.student_name, cm.class_name, sm.section_name, sess.session_name
+        ORDER BY fp.payment_date DESC, fp.id DESC
+    `;
+
+    console.log('📝 SQL Query:', sql);
+    console.log('📝 Params:', params);
+
+    db.query(sql, params, (err, result) => {
+        if (err) {
+            console.error('❌ Error fetching payment history:', err);
+            return res.status(500).json({
+                success: false,
+                error: err.message
+            });
+        }
+
+        console.log(`✅ Found ${result.length} unique payment records for student: ${student_id}`);
+
+        res.json({
+            success: true,
+            data: result
+        });
+    });
+});
+// =============================================
+// STUDENT PAYMENT HISTORY BY MONTH
+// =============================================
+app.get('/erp/student-payment-history-month/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { month, school_id } = req.query;
+
+  console.log('📊 Payment History by Month:', { student_id, month, school_id });
+
+  if (!month) {
+    return res.status(400).json({
+      success: false,
+      message: 'Month is required'
+    });
+  }
+
+  const sql = `
+    SELECT 
+      fp.*,
+      fn.fee_name as fee_name_text,
+      sr.student_name,
+      cm.class_name,
+      sm.section_name,
+      sess.session_name
+    FROM fee_payments fp
+    LEFT JOIN master_fee_name fn ON fp.fee_name_id = fn.fee_name_id
+    LEFT JOIN student_registration sr ON fp.student_id = sr.student_id
+    LEFT JOIN class_master cm ON fp.class_id = cm.class_id
+    LEFT JOIN section_master sm ON fp.section_id = sm.section_id
+    LEFT JOIN master_session sess ON fp.session_id = sess.session_id
+    WHERE fp.student_id = ? 
+      AND fp.month = ?
+      AND fp.status = 'Active'
+  `;
+  
+  let params = [student_id, month];
+
+  if (school_id) {
+    sql += ` AND fp.school_id = ?`;
+    params.push(school_id);
+  }
+
+  sql += ` ORDER BY fp.payment_date DESC`;
+
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    console.log(`✅ Found ${result.length} records for ${month}`);
+    res.json({ 
+      success: true, 
+      data: result 
+    });
+  });
+});
+// =============================================
+// SAVE BULK PAYMENT - WITH school_id
+// =============================================
+
+
+// =============================================
+// GET FEE NAMES MASTER (For Dropdown)
+// =============================================
+
+
+// =============================================
+// GET CLASS FEE STRUCTURE (With fee_name_id)
+// =============================================
+
 
 // =============================================
 // MASTER ADD-ON FEE TABLE - Ensure columns exist
@@ -9938,7 +15538,7 @@ app.post('/save-bulk-payment', async (req, res) => {
 
 
 // GET promotion history from student_details_log
-app.get('/promotion-history', async (req, res) => {
+app.get('/erp/promotion-history', async (req, res) => {
   try {
     const sql = `
       SELECT 
@@ -9975,7 +15575,7 @@ app.get('/promotion-history', async (req, res) => {
 });
 
 // GET student_details_log all records
-app.get('/student-details-log', async (req, res) => {
+app.get('/erp/student-details-log', async (req, res) => {
   try {
     const sql = `
       SELECT 
@@ -10005,11 +15605,29 @@ app.get('/student-details-log', async (req, res) => {
 // EXAM MANAGEMENT API - COMPLETE FIXED (NO AWAIT ERRORS)
 // =============================================
 
-// 1. GET all exams
-app.get('/exams', (req, res) => {
+// =============================================
+// EXAM MANAGEMENT API - WITH SCHOOL ID (COMPLETE)
+// =============================================
+
+// =============================================
+// 1. GET ALL EXAMS - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/exams', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching exams for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
   const sql = `
     SELECT 
       e.id,
+      e.school_id,
       e.class_id,
       e.section_id,
       e.session_id,
@@ -10019,6 +15637,7 @@ app.get('/exams', (req, res) => {
       e.end_date,
       e.status,
       e.created_at,
+      e.created_by,
       cm.class_name,
       sm.section_name,
       sess.session_name
@@ -10026,93 +15645,331 @@ app.get('/exams', (req, res) => {
     LEFT JOIN class_master cm ON e.class_id = cm.class_id
     LEFT JOIN section_master sm ON e.section_id = sm.section_id
     LEFT JOIN master_session sess ON e.session_id = sess.session_id
+    WHERE e.school_id = ?
     ORDER BY e.id DESC
   `;
   
-  db.query(sql, (err, result) => {
+  db.query(sql, [school_id], (err, result) => {
     if (err) {
-      console.error('Error fetching exams:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Error fetching exams:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
+    console.log(`✅ Found ${result.length} exams for school:`, school_id);
     res.json({ success: true, data: result });
   });
 });
 
-// 2. GET exam by ID
-app.get('/exams/:id', (req, res) => {
+// =============================================
+// 2. GET EXAM BY ID - WITH SCHOOL ID
+// =============================================
+app.get('/erp/exams/:id', (req, res) => {
   const { id } = req.params;
-  const sql = "SELECT * FROM exam_master WHERE id = ?";
-  db.query(sql, [id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = "SELECT * FROM exam_master WHERE id = ? AND school_id = ?";
+  db.query(sql, [id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching exam:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found for this school'
+      });
+    }
     res.json({ success: true, data: result[0] });
   });
 });
 
-// 3. POST - Create new exam
-app.post('/exams', (req, res) => {
-  const { school_id, class_id, section_id, session_id, exam_name, academic_year, start_date, end_date, status, created_by } = req.body;
+// =============================================
+// 3. CREATE NEW EXAM - WITH SCHOOL ID
+// =============================================
+app.post('/erp/exams', (req, res) => {
+  const { 
+    school_id, 
+    class_id, 
+    section_id, 
+    session_id, 
+    exam_name, 
+    academic_year, 
+    start_date, 
+    end_date, 
+    status, 
+    created_by 
+  } = req.body;
+  
+  console.log('📝 Creating exam:', { school_id, class_id, exam_name });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!class_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'Class is required'
+    });
+  }
+  if (!exam_name || !exam_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Exam name is required'
+    });
+  }
+  if (!start_date || !end_date) {
+    return res.status(400).json({
+      success: false,
+      message: 'Start date and end date are required'
+    });
+  }
+  
   const currentDateTime = getCurrentDateTime();
   
   const sql = `
     INSERT INTO exam_master 
-    (school_id, class_id, section_id, session_id, exam_name, academic_year, start_date, end_date, status, created_at, created_by) 
+    (school_id, class_id, section_id, session_id, exam_name, academic_year, 
+     start_date, end_date, status, created_at, created_by) 
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `;
   
-  db.query(sql, [school_id || 1, class_id, section_id, session_id, exam_name, academic_year, start_date, end_date, status || 'Active', currentDateTime, created_by || 'admin'], (err, result) => {
+  db.query(sql, [
+    school_id, 
+    class_id, 
+    section_id || null, 
+    session_id || null, 
+    exam_name.trim(), 
+    academic_year || new Date().getFullYear(),
+    start_date, 
+    end_date, 
+    status || 'Active', 
+    currentDateTime, 
+    created_by || 'admin'
+  ], (err, result) => {
     if (err) {
-      console.error('Insert error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Insert error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    res.json({ success: true, message: 'Exam created successfully', data: { id: result.insertId } });
-  });
-});
-
-// 4. PUT - Update exam
-app.put('/exams/:id', (req, res) => {
-  const { id } = req.params;
-  const { class_id, section_id, session_id, exam_name, academic_year, start_date, end_date, status, updated_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
-  
-  const sql = `
-    UPDATE exam_master 
-    SET class_id = ?, section_id = ?, session_id = ?, exam_name = ?, academic_year = ?, 
-        start_date = ?, end_date = ?, status = ?, updated_by = ?, updated_at = ?
-    WHERE id = ?
-  `;
-  
-  db.query(sql, [class_id, section_id, session_id, exam_name, academic_year, start_date, end_date, status, updated_by || 'admin', currentDateTime, id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Exam updated successfully' });
-  });
-});
-
-// 5. DELETE - Delete exam
-app.delete('/exams/:id', (req, res) => {
-  const { id } = req.params;
-  
-  // First delete related subjects
-  db.query("DELETE FROM exam_subjects WHERE exam_id IN (SELECT exam_id FROM exam_master WHERE id = ?) OR exam_id = ?", [id, id], (err) => {
-    if (err) console.error('Error deleting exam subjects:', err);
-    
-    db.query("DELETE FROM exam_master WHERE id = ?", [id], (err, result) => {
-      if (err) return res.status(500).json({ success: false, error: err.message });
-      res.json({ success: true, message: 'Exam deleted successfully' });
+    console.log('✅ Exam created successfully, ID:', result.insertId);
+    res.json({ 
+      success: true, 
+      message: 'Exam created successfully', 
+      data: { id: result.insertId } 
     });
   });
 });
 
-// 6. GET subjects for an exam
-app.get('/exam-subjects', (req, res) => {
-  const { exam_id } = req.query;
+// =============================================
+// 4. UPDATE EXAM - WITH SCHOOL ID
+// =============================================
+app.put('/erp/exams/:id', (req, res) => {
+  const { id } = req.params;
+  const { 
+    school_id,
+    class_id, 
+    section_id, 
+    session_id, 
+    exam_name, 
+    academic_year, 
+    start_date, 
+    end_date, 
+    status, 
+    updated_by 
+  } = req.body;
   
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if exam exists and belongs to this school
+  const checkSql = "SELECT id FROM exam_master WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found for this school'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      UPDATE exam_master 
+      SET class_id = ?, 
+          section_id = ?, 
+          session_id = ?, 
+          exam_name = ?, 
+          academic_year = ?, 
+          start_date = ?, 
+          end_date = ?, 
+          status = ?, 
+          updated_by = ?, 
+          updated_at = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      class_id, 
+      section_id || null, 
+      session_id || null, 
+      exam_name.trim(), 
+      academic_year, 
+      start_date, 
+      end_date, 
+      status || 'Active', 
+      updated_by || 'admin', 
+      currentDateTime,
+      id, 
+      school_id
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      console.log('✅ Exam updated successfully, ID:', id);
+      res.json({ 
+        success: true, 
+        message: 'Exam updated successfully' 
+      });
+    });
+  });
+});
+
+// =============================================
+// 5. DELETE EXAM - WITH SCHOOL ID
+// =============================================
+app.delete('/erp/exams/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if exam exists and belongs to this school
+  const checkSql = "SELECT id FROM exam_master WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found for this school'
+      });
+    }
+    
+    // ✅ Delete exam subjects first
+    db.query("DELETE FROM exam_subjects WHERE exam_id = ? AND school_id = ?", 
+      [id, school_id], 
+      (err) => {
+        if (err) console.error('Error deleting exam subjects:', err);
+        
+        // ✅ Delete exam
+        db.query("DELETE FROM exam_master WHERE id = ? AND school_id = ?", 
+          [id, school_id], 
+          (err, result) => {
+            if (err) {
+              console.error('❌ Delete error:', err);
+              return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+              });
+            }
+            console.log('✅ Exam deleted successfully, ID:', id);
+            res.json({ 
+              success: true, 
+              message: 'Exam deleted successfully' 
+            });
+          }
+        );
+      }
+    );
+  });
+});
+
+// =============================================
+// 6. GET EXAM SUBJECTS - WITH SCHOOL ID
+// =============================================
+app.get('/erp/exam-subjects', (req, res) => {
+  const { exam_id, school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if exam belongs to this school
+  if (exam_id) {
+    const checkExamSql = "SELECT id FROM exam_master WHERE id = ? AND school_id = ?";
+    db.query(checkExamSql, [exam_id, school_id], (err, examResult) => {
+      if (err) {
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      if (examResult.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Exam not found for this school'
+        });
+      }
+      
+      getExamSubjects(exam_id, school_id, res);
+    });
+  } else {
+    getExamSubjects(null, school_id, res);
+  }
+});
+
+function getExamSubjects(exam_id, school_id, res) {
   let sql = `
-    SELECT es.*, s.subject_name, s.subject_id
+    SELECT es.*, s.subject_name, s.subject_id, s.department_id
     FROM exam_subjects es
     LEFT JOIN master_subjects s ON es.subject_id = s.subject_id
-    WHERE 1=1
+    WHERE es.school_id = ?
   `;
-  let params = [];
+  let params = [school_id];
   
   if (exam_id) {
     sql += " AND es.exam_id = ?";
@@ -10123,288 +15980,210 @@ app.get('/exam-subjects', (req, res) => {
   
   db.query(sql, params, (err, result) => {
     if (err) {
-      console.error('Error fetching exam subjects:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Error fetching exam subjects:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
+    console.log(`✅ Found ${result.length} exam subjects`);
     res.json({ success: true, data: result });
   });
-});
+}
 
-// 7. POST - Add subject to exam
-app.post('/exam-subjects', (req, res) => {
-  const { exam_id, subject_id, total_marks, passing_marks, created_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
+// =============================================
+// 7. ADD SUBJECT TO EXAM - WITH SCHOOL ID
+// =============================================
+app.post('/erp/exam-subjects', (req, res) => {
+  const { 
+    exam_id, 
+    subject_id, 
+    total_marks, 
+    passing_marks, 
+    created_by,
+    school_id 
+  } = req.body;
+  
+  console.log('📝 Adding subject to exam:', { exam_id, subject_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
   if (!exam_id || !subject_id || !total_marks || !passing_marks) {
-    return res.status(400).json({ success: false, message: 'Missing required fields' });
-  }
-  
-  // Check if already exists
-  const checkSql = "SELECT id FROM exam_subjects WHERE exam_id = ? AND subject_id = ?";
-  db.query(checkSql, [exam_id, subject_id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    
-    if (result.length > 0) {
-      return res.status(400).json({ success: false, message: 'Subject already added to this exam' });
-    }
-    
-    const sql = `
-      INSERT INTO exam_subjects (exam_id, subject_id, total_marks, passing_marks, created_at, created_by)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `;
-    
-    db.query(sql, [exam_id, subject_id, total_marks, passing_marks, currentDateTime, created_by || 'admin'], (err, result) => {
-      if (err) return res.status(500).json({ success: false, error: err.message });
-      res.json({ success: true, message: 'Subject added to exam', data: { id: result.insertId } });
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Missing required fields' 
     });
-  });
-});
-
-// 8. DELETE - Remove subject from exam
-app.delete('/exam-subjects/:id', (req, res) => {
-  const { id } = req.params;
-  const sql = "DELETE FROM exam_subjects WHERE id = ?";
-  
-  db.query(sql, [id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Subject removed from exam' });
-  });
-});
-
-// 9. GET students for result entry
-app.get('/exam-students', (req, res) => {
-  const { class_id, section_id, session_id } = req.query;
-  
-  if (!class_id || !section_id || !session_id) {
-    return res.status(400).json({ success: false, message: 'Class, Section and Session are required' });
   }
   
-  const sql = `
-    SELECT 
-      sr.student_id,
-      sr.student_name,
-      sr.father_name,
-      sd.class_roll_number
-    FROM student_registration sr
-    INNER JOIN student_details sd ON sr.student_id = sd.student_id
-    WHERE sd.class_id = ? AND sd.section_id = ? AND sd.session_id = ? AND sr.status = 'Active'
-    ORDER BY sd.class_roll_number ASC
-  `;
-  
-  db.query(sql, [class_id, section_id, session_id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result });
-  });
-});
-
-// 10. GET results for an exam
-app.get('/exam-results', (req, res) => {
-  const { exam_id } = req.query;
-  
-  if (!exam_id) {
-    return res.status(400).json({ success: false, message: 'Exam ID is required' });
-  }
-  
-  const sql = `
-    SELECT 
-      r.*,
-      s.subject_name,
-      sr.student_name,
-      sd.class_roll_number
-    FROM result_master r
-    LEFT JOIN master_subjects s ON r.subject_id = s.subject_id
-    LEFT JOIN student_registration sr ON r.student_id = sr.student_id
-    LEFT JOIN student_details sd ON r.student_id = sd.student_id
-    WHERE r.exam_id = ?
-  `;
-  
-  db.query(sql, [exam_id], (err, result) => {
+  // ✅ Check if exam exists and belongs to this school
+  const checkExamSql = "SELECT id FROM exam_master WHERE id = ? AND school_id = ?";
+  db.query(checkExamSql, [exam_id, school_id], (err, examResult) => {
     if (err) {
-      console.error('Error fetching exam results:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    
-    // Group by student
-    const grouped = {};
-    result.forEach(row => {
-      if (!grouped[row.student_id]) {
-        grouped[row.student_id] = {
-          student_id: row.student_id,
-          student_name: row.student_name,
-          class_roll_number: row.class_roll_number,
-          total_marks: 0,
-          obtained_marks: 0,
-          subjects: []
-        };
-      }
-      grouped[row.student_id].subjects.push({
-        subject_id: row.subject_id,
-        subject_name: row.subject_name,
-        total_marks: row.total_marks,
-        obtained_marks: row.obtained_marks,
-        percentage: row.percentage,
-        grade: row.grade,
-        status: row.subject_status
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
       });
-      grouped[row.student_id].total_marks += parseFloat(row.total_marks) || 0;
-      grouped[row.student_id].obtained_marks += parseFloat(row.obtained_marks) || 0;
-    });
-    
-    // Calculate overall percentage and result
-    Object.values(grouped).forEach(student => {
-      student.percentage = student.total_marks > 0 ? ((student.obtained_marks / student.total_marks) * 100).toFixed(2) : 0;
-      student.result_status = student.subjects.some(s => s.status === 'Fail') ? 'Fail' : 'Pass';
-    });
-    
-    res.json({ success: true, data: Object.values(grouped) });
-  });
-});
-
-// 11. POST - Save student result (FIXED - NO AWAIT)
-app.post('/save-result', (req, res) => {
-  const { exam_id, student_id, subject_id, obtained_marks, total_marks, passing_marks, created_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
-  
-  if (!exam_id || !student_id || !subject_id) {
-    return res.status(400).json({ success: false, message: 'Missing required fields' });
-  }
-  
-  const percentage = (obtained_marks / total_marks) * 100;
-  const subject_status = obtained_marks >= passing_marks ? 'Pass' : 'Fail';
-  
-  // Get grade from grade_master
-  const gradeSql = "SELECT grade FROM grade_master WHERE ? BETWEEN min_marks AND max_marks AND status = 'Active' LIMIT 1";
-  db.query(gradeSql, [percentage], (err, gradeResult) => {
-    if (err) {
-      console.error('Error fetching grade:', err);
-      return res.status(500).json({ success: false, error: err.message });
     }
-    const grade = gradeResult?.length > 0 ? gradeResult[0].grade : 'N/A';
+    if (examResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found for this school'
+      });
+    }
     
-    const checkSql = "SELECT id FROM result_master WHERE exam_id = ? AND student_id = ? AND subject_id = ?";
-    db.query(checkSql, [exam_id, student_id, subject_id], (err, result) => {
-      if (err) return res.status(500).json({ success: false, error: err.message });
+    // ✅ Check if subject already exists
+    const checkSql = "SELECT id FROM exam_subjects WHERE exam_id = ? AND subject_id = ? AND school_id = ?";
+    db.query(checkSql, [exam_id, subject_id, school_id], (err, result) => {
+      if (err) {
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
       
       if (result.length > 0) {
-        const updateSql = `
-          UPDATE result_master 
-          SET obtained_marks = ?, percentage = ?, grade = ?, subject_status = ?, updated_by = ?, updated_at = ?
-          WHERE id = ?
-        `;
-        db.query(updateSql, [obtained_marks, percentage.toFixed(2), grade, subject_status, created_by || 'admin', currentDateTime, result[0].id], (err) => {
-          if (err) return res.status(500).json({ success: false, error: err.message });
-          res.json({ success: true, message: 'Result updated successfully' });
-        });
-      } else {
-        // Generate result_id without await - use synchronous approach
-        const result_id = `RES${Date.now()}${Math.floor(Math.random() * 1000)}`;
-        const insertSql = `
-          INSERT INTO result_master 
-          (result_id, exam_id, student_id, subject_id, total_marks, obtained_marks, percentage, grade, subject_status, created_at, created_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `;
-        db.query(insertSql, [result_id, exam_id, student_id, subject_id, total_marks, obtained_marks, percentage.toFixed(2), grade, subject_status, currentDateTime, created_by || 'admin'], (err) => {
-          if (err) return res.status(500).json({ success: false, error: err.message });
-          res.json({ success: true, message: 'Result saved successfully' });
+        return res.status(400).json({ 
+          success: false, 
+          message: 'Subject already added to this exam' 
         });
       }
+      
+      const currentDateTime = getCurrentDateTime();
+      
+      const sql = `
+        INSERT INTO exam_subjects 
+        (exam_id, subject_id, total_marks, passing_marks, school_id, created_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `;
+      
+      db.query(sql, [
+        exam_id, 
+        subject_id, 
+        total_marks, 
+        passing_marks, 
+        school_id,
+        currentDateTime, 
+        created_by || 'admin'
+      ], (err, result) => {
+        if (err) {
+          console.error('❌ Insert error:', err);
+          return res.status(500).json({ 
+            success: false, 
+            error: err.message 
+          });
+        }
+        console.log('✅ Subject added to exam, ID:', result.insertId);
+        res.json({ 
+          success: true, 
+          message: 'Subject added to exam', 
+          data: { id: result.insertId } 
+        });
+      });
     });
   });
 });
 
-// 12. GET student marksheet (individual)
-app.get('/student-marksheet', (req, res) => {
-  const { exam_id, student_id } = req.query;
+// =============================================
+// 8. REMOVE SUBJECT FROM EXAM - WITH SCHOOL ID
+// =============================================
+app.delete('/erp/exam-subjects/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
   
-  if (!exam_id || !student_id) {
-    return res.status(400).json({ success: false, message: 'Exam ID and Student ID are required' });
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
   }
   
-  const sql = `
-    SELECT 
-      r.*,
-      s.subject_name,
-      sr.student_name,
-      sd.class_roll_number,
-      cm.class_name,
-      sm.section_name,
-      em.exam_name
-    FROM result_master r
-    LEFT JOIN master_subjects s ON r.subject_id = s.subject_id
-    LEFT JOIN student_registration sr ON r.student_id = sr.student_id
-    LEFT JOIN student_details sd ON r.student_id = sd.student_id
-    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
-    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
-    LEFT JOIN exam_master em ON r.exam_id = em.exam_id
-    WHERE r.exam_id = ? AND r.student_id = ?
-  `;
-  
-  db.query(sql, [exam_id, student_id], (err, result) => {
+  // ✅ Check if subject belongs to this school
+  const checkSql = "SELECT id FROM exam_subjects WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Error fetching student marksheet:', err);
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    
-    if (result.length === 0) {
-      return res.json({ success: true, data: null, message: 'No results found' });
-    }
-    
-    const studentInfo = {
-      student_name: result[0].student_name,
-      student_id: student_id,
-      class_roll_number: result[0].class_roll_number,
-      class_name: result[0].class_name,
-      section_name: result[0].section_name,
-      exam_name: result[0].exam_name,
-      total_marks: 0,
-      obtained_marks: 0,
-      subjects: []
-    };
-    
-    result.forEach(row => {
-      studentInfo.subjects.push({
-        subject_name: row.subject_name,
-        total_marks: row.total_marks,
-        obtained_marks: row.obtained_marks,
-        percentage: row.percentage,
-        grade: row.grade,
-        status: row.subject_status
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
       });
-      studentInfo.total_marks += parseFloat(row.total_marks) || 0;
-      studentInfo.obtained_marks += parseFloat(row.obtained_marks) || 0;
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Subject not found for this school'
+      });
+    }
+    
+    const sql = "DELETE FROM exam_subjects WHERE id = ? AND school_id = ?";
+    db.query(sql, [id, school_id], (err, result) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      console.log('✅ Subject removed from exam, ID:', id);
+      res.json({ 
+        success: true, 
+        message: 'Subject removed from exam' 
+      });
     });
-    
-    studentInfo.percentage = studentInfo.total_marks > 0 ? ((studentInfo.obtained_marks / studentInfo.total_marks) * 100).toFixed(2) : 0;
-    studentInfo.result = studentInfo.subjects.some(s => s.status === 'Fail') ? 'Fail' : 'Pass';
-    studentInfo.grade = studentInfo.subjects[0]?.grade || 'N/A';
-    
-    res.json({ success: true, data: studentInfo });
   });
 });
 
+console.log('✅ Exam Management APIs with School ID loaded');
 // =============================================
 // EXAM SCHEDULE API
-// =============================================
-
-// 1. GET exam schedule with filters
-app.get('/exam-schedule', (req, res) => {
-  const { exam_id, class_id, section_id } = req.query;
+app.get('/erp/exam-schedule', (req, res) => {
+  const { exam_id, class_id, section_id, school_id } = req.query;
+  
+  console.log('📊 Fetching schedule for:', { exam_id, class_id, section_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   let sql = `
-    SELECT 
-      es.*,
+    SELECT DISTINCT
+      es.id,
+      es.school_id,
+      es.schedule_id,
+      es.exam_id,
+      es.class_id,
+      es.section_id,
+      es.subject_id,
+      es.exam_date,
+      es.start_time,
+      es.end_time,
+      es.room_id,
+      es.room_name,
+      es.employee_id,
+      es.status,
+      es.created_at,
+      es.updated_at,
+      es.created_by,
+      es.updated_by,
       s.subject_name,
       cm.class_name,
       sm.section_name,
-      cr.room_name as classroom_name
+      COALESCE(cr.room_name, es.room_name) as classroom_name
     FROM exam_schedule es
+    INNER JOIN master_class_room cr ON es.room_id = cr.class_room_id AND es.school_id = cr.school_id
     LEFT JOIN master_subjects s ON es.subject_id = s.subject_id
     LEFT JOIN class_master cm ON es.class_id = cm.class_id
     LEFT JOIN section_master sm ON es.section_id = sm.section_id
-    LEFT JOIN master_class_room cr ON es.room_id = cr.class_room_id
-    WHERE 1=1
+    WHERE es.school_id = ?
   `;
-  let params = [];
+  
+  const params = [school_id];
   
   if (exam_id) {
     sql += " AND es.exam_id = ?";
@@ -10419,23 +16198,74 @@ app.get('/exam-schedule', (req, res) => {
     params.push(section_id);
   }
   
-  sql += " ORDER BY es.exam_date, es.start_time";
+  sql += `
+    GROUP BY 
+      es.id,
+      es.school_id,
+      es.schedule_id,
+      es.exam_id,
+      es.class_id,
+      es.section_id,
+      es.subject_id,
+      es.exam_date,
+      es.start_time,
+      es.end_time,
+      es.room_id,
+      es.room_name,
+      es.employee_id,
+      es.status,
+      es.created_at,
+      es.updated_at,
+      es.created_by,
+      es.updated_by,
+      s.subject_name,
+      cm.class_name,
+      sm.section_name,
+      classroom_name
+    ORDER BY es.exam_date, es.start_time
+  `;
   
   db.query(sql, params, (err, result) => {
     if (err) {
-      console.error('Error fetching exam schedule:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Error fetching exam schedule:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message,
+        sql: sql,
+        params: params
+      });
     }
+    console.log(`✅ Found ${result.length} schedule entries for school:`, school_id);
     res.json({ success: true, data: result });
   });
 });
-
-// 2. POST - Create new exam schedule
-app.post('/exam-schedule', (req, res) => {
+// =============================================
+// CREATE EXAM SCHEDULE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/exam-schedule', (req, res) => {
   const { 
-    exam_id, class_id, section_id, subject_id, 
-    exam_date, start_time, end_time, room_id, room_name, created_by 
+    exam_id, 
+    class_id, 
+    section_id, 
+    subject_id, 
+    exam_date, 
+    start_time, 
+    end_time, 
+    room_id, 
+    room_name, 
+    created_by,
+    school_id 
   } = req.body;
+  
+  console.log('📝 Creating exam schedule:', { exam_id, subject_id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   if (!exam_id || !subject_id || !exam_date || !start_time || !end_time) {
     return res.status(400).json({ 
@@ -10444,70 +16274,263 @@ app.post('/exam-schedule', (req, res) => {
     });
   }
   
-  const currentDateTime = getCurrentDateTime();
-  const schedule_id = `SCH${Date.now()}${Math.floor(Math.random() * 1000)}`;
-  
-  const sql = `
-    INSERT INTO exam_schedule 
-    (schedule_id, exam_id, class_id, section_id, subject_id, exam_date, 
-     start_time, end_time, room_id, room_name, status, created_at, created_by) 
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `;
-  
-  db.query(sql, [
-    schedule_id, exam_id, class_id || null, section_id || null, subject_id, 
-    exam_date, start_time, end_time, room_id || null, room_name || null,
-    'Active', currentDateTime, created_by || 'admin'
-  ], (err, result) => {
+  // ✅ Check if exam belongs to this school
+  const checkExamSql = "SELECT id FROM exam_master WHERE id = ? AND school_id = ?";
+  db.query(checkExamSql, [exam_id, school_id], (err, examResult) => {
     if (err) {
-      console.error('Error creating exam schedule:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Exam check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    res.json({ 
-      success: true, 
-      message: 'Exam schedule added successfully',
-      data: { id: result.insertId, schedule_id: schedule_id }
+    if (examResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found for this school'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    const schedule_id = `SCH${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    
+    // ✅ INSERT with school_id
+    const sql = `
+      INSERT INTO exam_schedule 
+      (schedule_id, exam_id, class_id, section_id, subject_id, school_id, exam_date, 
+       start_time, end_time, room_id, room_name, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(sql, [
+      schedule_id, 
+      exam_id, 
+      class_id || null, 
+      section_id || null, 
+      subject_id, 
+      school_id, // ✅ CRITICAL: school_id inserted here
+      exam_date, 
+      start_time, 
+      end_time, 
+      room_id || null, 
+      room_name || null,
+      'Active', 
+      currentDateTime, 
+      created_by || 'admin'
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Insert error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      console.log('✅ Schedule created successfully, ID:', result.insertId, 'School:', school_id);
+      res.json({ 
+        success: true, 
+        message: 'Exam schedule added successfully',
+        data: { id: result.insertId, schedule_id: schedule_id, school_id: school_id }
+      });
+    });
+  });
+});
+// =============================================
+// DELETE EXAM SCHEDULE - WITH SCHOOL ID
+// =============================================
+// =============================================
+// DELETE EXAM SCHEDULE - WITH SCHOOL ID
+// =============================================
+app.delete('/erp/exam-schedule/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🗑️ Deleting schedule ID:', id, 'School:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if schedule belongs to this school
+  const checkSql = "SELECT id, school_id FROM exam_schedule WHERE id = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Schedule not found'
+      });
+    }
+    
+    if (checkResult[0].school_id !== school_id) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to delete this schedule'
+      });
+    }
+    
+    const sql = "DELETE FROM exam_schedule WHERE id = ?";
+    db.query(sql, [id], (err, result) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      console.log('✅ Schedule deleted successfully, ID:', id);
+      res.json({ 
+        success: true, 
+        message: 'Exam schedule deleted successfully' 
+      });
     });
   });
 });
 
-// 3. DELETE - Delete exam schedule
-app.delete('/exam-schedule/:id', (req, res) => {
+// =============================================
+// UPDATE EXAM SCHEDULE - WITH SCHOOL ID
+// =============================================
+
+
+// =============================================
+// UPDATE EXAM SCHEDULE - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// UPDATE EXAM SCHEDULE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/exam-schedule/:id', (req, res) => {
   const { id } = req.params;
-  const sql = "DELETE FROM exam_schedule WHERE id = ?";
+  const { 
+    exam_id, 
+    class_id, 
+    section_id, 
+    subject_id, 
+    exam_date, 
+    start_time, 
+    end_time, 
+    room_id, 
+    room_name, 
+    updated_by,
+    school_id 
+  } = req.body;
   
-  db.query(sql, [id], (err, result) => {
+  console.log('📝 Updating schedule ID:', id);
+  console.log('📝 School ID in request:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if schedule exists and belongs to this school
+  const checkSql = "SELECT id, school_id FROM exam_schedule WHERE id = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
     if (err) {
-      console.error('Error deleting exam schedule:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    res.json({ success: true, message: 'Exam schedule deleted successfully' });
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Schedule not found'
+      });
+    }
+    
+    // ✅ Check if school_id matches
+    if (checkResult[0].school_id !== school_id) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to update this schedule'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    // ✅ UPDATE - school_id NOT in SET, only in WHERE
+    const sql = `
+      UPDATE exam_schedule 
+      SET exam_id = ?, 
+          class_id = ?, 
+          section_id = ?, 
+          subject_id = ?, 
+          exam_date = ?, 
+          start_time = ?, 
+          end_time = ?, 
+          room_id = ?, 
+          room_name = ?, 
+          updated_by = ?, 
+          updated_at = ?
+      WHERE id = ?
+    `;
+    
+    db.query(sql, [
+      exam_id, 
+      class_id || null, 
+      section_id || null, 
+      subject_id, 
+      exam_date, 
+      start_time, 
+      end_time, 
+      room_id || null, 
+      room_name || null,
+      updated_by || 'admin',
+      currentDateTime,
+      id
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      console.log('✅ Schedule updated successfully, ID:', id);
+      res.json({ 
+        success: true, 
+        message: 'Schedule updated successfully' 
+      });
+    });
   });
 });
-
-
 
 
 // GET all authors
-app.get('/authors', function (req, res) {
-  const sql = "SELECT * FROM master_author ORDER BY id DESC";
+app.get('/erp/authors', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM master_author WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // POST - Create new author
-app.post('/authors', async function (req, res) {
+app.post('/erp/authors', async function (req, res) {
   const {
     school_id,
     author_name,
@@ -10559,7 +16582,7 @@ app.post('/authors', async function (req, res) {
 });
 
 // PUT - Update author
-app.put('/authors/:id', function (req, res) {
+app.put('/erp/authors/:id', function (req, res) {
   const id = req.params.id;
   const {
     author_name,
@@ -10602,7 +16625,7 @@ app.put('/authors/:id', function (req, res) {
 });
 
 // DELETE - Delete author
-app.delete('/authors/:id', function (req, res) {
+app.delete('/erp/authors/:id', function (req, res) {
   const id = req.params.id;
   
   // Check if author is used in any books
@@ -10648,25 +16671,29 @@ app.delete('/authors/:id', function (req, res) {
 // =========================
 
 // GET all publishers
-app.get('/publishers', function (req, res) {
-  const sql = "SELECT * FROM master_publisher ORDER BY id DESC";
+app.get('/erp/publishers', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM master_publisher WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // POST - Create new publisher
-app.post('/publishers', async function (req, res) {
+app.post('/erp/publishers', async function (req, res) {
   const {
     school_id,
     publisher_name,
@@ -10718,7 +16745,7 @@ app.post('/publishers', async function (req, res) {
 });
 
 // PUT - Update publisher
-app.put('/publishers/:id', function (req, res) {
+app.put('/erp/publishers/:id', function (req, res) {
   const id = req.params.id;
   const {
     publisher_name,
@@ -10761,7 +16788,7 @@ app.put('/publishers/:id', function (req, res) {
 });
 
 // DELETE - Delete publisher
-app.delete('/publishers/:id', function (req, res) {
+app.delete('/erp/publishers/:id', function (req, res) {
   const id = req.params.id;
   
   // Check if publisher is used in any books
@@ -10808,25 +16835,29 @@ app.delete('/publishers/:id', function (req, res) {
 // =========================
 
 // GET all editions
-app.get('/editions', function (req, res) {
-  const sql = "SELECT * FROM master_edition ORDER BY id DESC";
+app.get('/erp/editions', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM master_edition WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // POST - Create new edition
-app.post('/editions', async function (req, res) {
+app.post('/erp/editions', async function (req, res) {
   const {
     school_id,
     edition_name,
@@ -10878,7 +16909,7 @@ app.post('/editions', async function (req, res) {
 });
 
 // PUT - Update edition
-app.put('/editions/:id', function (req, res) {
+app.put('/erp/editions/:id', function (req, res) {
   const id = req.params.id;
   const {
     edition_name,
@@ -10921,7 +16952,7 @@ app.put('/editions/:id', function (req, res) {
 });
 
 // DELETE - Delete edition
-app.delete('/editions/:id', function (req, res) {
+app.delete('/erp/editions/:id', function (req, res) {
   const id = req.params.id;
   
   // Check if edition is used in any books
@@ -10968,25 +16999,29 @@ app.delete('/editions/:id', function (req, res) {
 // =========================
 
 // GET all locations
-app.get('/locations', function (req, res) {
-  const sql = "SELECT * FROM master_location ORDER BY id DESC";
+app.get('/erp/locations', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM master_location WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // POST - Create new location
-app.post('/locations', async function (req, res) {
+app.post('/erp/locations', async function (req, res) {
   const {
     school_id,
     location_name,
@@ -11038,7 +17073,7 @@ app.post('/locations', async function (req, res) {
 });
 
 // PUT - Update location
-app.put('/locations/:id', function (req, res) {
+app.put('/erp/locations/:id', function (req, res) {
   const id = req.params.id;
   const {
     location_name,
@@ -11081,7 +17116,7 @@ app.put('/locations/:id', function (req, res) {
 });
 
 // DELETE - Delete location
-app.delete('/locations/:id', function (req, res) {
+app.delete('/erp/locations/:id', function (req, res) {
   const id = req.params.id;
   
   // Check if location is used in any books
@@ -11128,25 +17163,29 @@ app.delete('/locations/:id', function (req, res) {
 // =========================
 
 // GET all rack numbers
-app.get('/class-racks', function (req, res) {
-  const sql = "SELECT * FROM class_rack_no ORDER BY id DESC";
+app.get('/erp/class-racks', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      return res.status(500).json({
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM class_rack_no WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // POST - Create new rack number
-app.post('/class-racks', async function (req, res) {
+app.post('/erp/class-racks', async function (req, res) {
   const {
     school_id,
     rack_no_name,
@@ -11198,7 +17237,7 @@ app.post('/class-racks', async function (req, res) {
 });
 
 // PUT - Update rack number
-app.put('/class-racks/:id', function (req, res) {
+app.put('/erp/class-racks/:id', function (req, res) {
   const id = req.params.id;
   const {
     rack_no_name,
@@ -11241,7 +17280,7 @@ app.put('/class-racks/:id', function (req, res) {
 });
 
 // DELETE - Delete rack number
-app.delete('/class-racks/:id', function (req, res) {
+app.delete('/erp/class-racks/:id', function (req, res) {
   const id = req.params.id;
   
   // Check if rack number is used anywhere
@@ -11289,27 +17328,29 @@ app.delete('/class-racks/:id', function (req, res) {
 // =========================
 
 // GET all fines
-app.get('/fines', function (req, res) {
-  const sql = "SELECT * FROM master_fine ORDER BY id DESC";
+app.get('/erp/fines', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      console.error('Error fetching fines:', err);
-      return res.status(500).json({
-        success: false,
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM master_fine WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // POST - Create new fine
-app.post('/fines', async function (req, res) {
+app.post('/erp/fines', async function (req, res) {
   const {
     school_id,
     fine_name,
@@ -11361,7 +17402,7 @@ app.post('/fines', async function (req, res) {
 });
 
 // PUT - Update fine
-app.put('/fines/:id', function (req, res) {
+app.put('/erp/fines/:id', function (req, res) {
   const id = req.params.id;
   const {
     fine_name,
@@ -11404,7 +17445,7 @@ app.put('/fines/:id', function (req, res) {
 });
 
 // DELETE - Delete fine
-app.delete('/fines/:id', function (req, res) {
+app.delete('/erp/fines/:id', function (req, res) {
   const id = req.params.id;
   
   const sql = "DELETE FROM master_fine WHERE id = ?";
@@ -11431,27 +17472,29 @@ app.delete('/fines/:id', function (req, res) {
 // =========================
 
 // GET all library categories
-app.get('/library-categories', function (req, res) {
-  const sql = "SELECT * FROM library_categories ORDER BY id DESC";
+app.get('/erp/library-categories', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
-    if (err) {
-      console.error('Error fetching library categories:', err);
-      return res.status(500).json({
-        success: false,
-        message: 'Error fetching data',
-        error: err
-      });
-    }
-    res.json({
-      success: true,
-      data: result
-    });
+  let sql = "SELECT * FROM library_categories WHERE 1=1";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  } else {
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY id DESC";
+  
+  db.query(sql, params, (err, result) => {
+    if (err) return res.status(500).json({ success: false, error: err.message });
+    res.json({ success: true, data: result });
   });
 });
 
 // GET single library category
-app.get('/library-categories/:id', function (req, res) {
+app.get('/erp/library-categories/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM library_categories WHERE id = ?";
   
@@ -11471,7 +17514,7 @@ app.get('/library-categories/:id', function (req, res) {
 });
 
 // POST - Create new library category
-app.post('/library-categories', async function (req, res) {
+app.post('/erp/library-categories', async function (req, res) {
   const {
     school_id,
     category_name,
@@ -11546,7 +17589,7 @@ const generateLibraryCategoryId = async (db) => {
 };
 
 // PUT - Update library category
-app.put('/library-categories/:id', function (req, res) {
+app.put('/erp/library-categories/:id', function (req, res) {
   const id = req.params.id;
   const {
     category_name,
@@ -11589,7 +17632,7 @@ app.put('/library-categories/:id', function (req, res) {
 });
 
 // DELETE - Delete library category
-app.delete('/library-categories/:id', function (req, res) {
+app.delete('/erp/library-categories/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this category is used in any books
@@ -11694,73 +17737,126 @@ const getActiveFineId = async (db) => {
 // GET ALL ISSUED BOOKS
 // =============================================
 
-app.get('/library-issued-books', async (req, res) => {
-  const sql = `
-    SELECT 
-      ib.*,
-      b.title as book_title,
-      b.book_id as book_code,
-      sr.student_name,
-      cm.class_name,
-      sm.section_name,
-      sess.session_name,
-      mf.fine_name
-    FROM library_issued_books ib
-    LEFT JOIN master_library_books b ON ib.book_id = b.book_id
-    LEFT JOIN student_registration sr ON ib.student_id = sr.student_id
-    LEFT JOIN class_master cm ON ib.class_id = cm.class_id
-    LEFT JOIN section_master sm ON ib.section_id = sm.section_id
-    LEFT JOIN master_session sess ON ib.session_id = sess.session_id
-    LEFT JOIN master_fine mf ON ib.fine_id = mf.fine_id
-    ORDER BY ib.id DESC
-  `;
-  
-  db.query(sql, async (err, result) => {
-    if (err) {
-      console.error('Error fetching issued books:', err);
-      return res.status(500).json({ success: false, error: err.message });
+
+// =============================================
+// GET ISSUED BOOKS - COMPLETE FIXED (NO GROUP BY ERROR)
+// =============================================
+// =============================================
+// GET ISSUED BOOKS - FIXED (No Duplicates)
+// =============================================
+app.get('/erp/library-issued-books', (req, res) => {
+    const { school_id } = req.query;
+    
+    console.log('📊 Fetching issued books for school:', school_id);
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
     
-    const fineAmountPerDay = await getActiveFineAmount(db);
+    // ✅ FIXED: INNER JOIN + DISTINCT + GROUP BY
+    const sql = `
+        SELECT DISTINCT
+            ib.id,
+            ib.issue_id,
+            ib.book_id,
+            ib.school_id,
+            ib.session_id,
+            ib.student_id,
+            ib.class_id,
+            ib.section_id,
+            ib.issue_date,
+            ib.due_date,
+            ib.return_date,
+            ib.status,
+            ib.fine_id,
+            ib.fine_paid,
+            ib.days_overdue,
+            ib.fine_amount,
+            ib.created_at,
+            ib.created_by,
+            b.title as book_title,
+            b.book_id as book_code,
+            sr.student_name,
+            cm.class_name,
+            sm.section_name,
+            sess.session_name
+        FROM library_issued_books ib
+        INNER JOIN master_library_books b ON ib.book_id = b.book_id 
+            AND ib.school_id = b.school_id
+        INNER JOIN student_registration sr ON ib.student_id = sr.student_id 
+            AND ib.school_id = sr.school_id
+            AND sr.status = 'Active'
+        INNER JOIN class_master cm ON ib.class_id = cm.class_id
+        INNER JOIN section_master sm ON ib.section_id = sm.section_id
+        INNER JOIN master_session sess ON ib.session_id = sess.session_id
+        WHERE ib.school_id = ?
+        GROUP BY 
+            ib.id,
+            ib.issue_id,
+            ib.book_id,
+            ib.school_id,
+            ib.session_id,
+            ib.student_id,
+            ib.class_id,
+            ib.section_id,
+            ib.issue_date,
+            ib.due_date,
+            ib.return_date,
+            ib.status,
+            ib.fine_id,
+            ib.fine_paid,
+            ib.days_overdue,
+            ib.fine_amount,
+            ib.created_at,
+            ib.created_by,
+            b.title,
+            b.book_id,
+            sr.student_name,
+            cm.class_name,
+            sm.section_name,
+            sess.session_name
+        ORDER BY ib.id DESC
+    `;
     
-    const processedResults = result.map(book => {
-      if (book.status === 'Issued' && !book.return_date) {
-        const due = new Date(book.due_date);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        due.setHours(0, 0, 0, 0);
-        
-        let daysOverdue = 0;
-        let fineAmount = 0;
-        
-        if (today > due) {
-          daysOverdue = Math.ceil((today - due) / (1000 * 60 * 60 * 24));
-          fineAmount = daysOverdue * fineAmountPerDay;
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('❌ Error fetching issued books:', err);
+            return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+            });
         }
-        
-        return {
-          ...book,
-          days_overdue: daysOverdue,
-          fine_amount: fineAmount,
-          fine_paid: book.fine_paid || 'No'
-        };
-      }
-      return book;
+        console.log(`✅ Found ${result?.length || 0} issued books`);
+        res.json({ success: true, data: result || [] });
     });
-    
-    res.json({ success: true, data: processedResults });
-  });
 });
 
 // =============================================
 // ISSUE BOOK
 // =============================================
 
-app.post('/library-issue-book', async (req, res) => {
-  const { book_id, student_id, class_id, section_id, session_id, issue_date, due_date, created_by } = req.body;
+// =============================================
+// ISSUE BOOK - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/library-issue-book', async (req, res) => {
+  const { 
+    book_id, student_id, class_id, section_id, session_id, 
+    issue_date, due_date, created_by, school_id 
+  } = req.body;
+  
   const currentDateTime = getCurrentDateTime();
   
-  console.log('Issue Book Request:', { book_id, student_id, class_id, section_id, session_id, issue_date, due_date });
+  console.log('📝 Issuing book:', { book_id, student_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
   if (!book_id || !student_id || !class_id || !section_id || !session_id || !issue_date || !due_date) {
     return res.status(400).json({ 
@@ -11769,10 +17865,16 @@ app.post('/library-issue-book', async (req, res) => {
     });
   }
   
-  const checkSql = "SELECT available_copies FROM master_library_books WHERE book_id = ?";
-  db.query(checkSql, [book_id], async (err, bookResult) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (bookResult.length === 0) return res.status(404).json({ success: false, message: 'Book not found' });
+  // ✅ Check book availability
+  const checkSql = "SELECT available_copies FROM master_library_books WHERE book_id = ? AND school_id = ?";
+  db.query(checkSql, [book_id, school_id], async (err, bookResult) => {
+    if (err) {
+      console.error('Book check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (bookResult.length === 0) {
+      return res.status(404).json({ success: false, message: 'Book not found for this school' });
+    }
     if (parseInt(bookResult[0].available_copies) <= 0) {
       return res.status(400).json({ success: false, message: 'No copies available' });
     }
@@ -11789,17 +17891,29 @@ app.post('/library-issue-book', async (req, res) => {
       `;
       
       db.query(sql, [
-        issue_id, book_id, 1, session_id, student_id, class_id, section_id,
-        issue_date, due_date, 'Issued', fine_id, 'No',
-        currentDateTime, created_by || 'admin'
+        issue_id, 
+        book_id, 
+        school_id,  // ✅ ADD school_id
+        session_id, 
+        student_id, 
+        class_id, 
+        section_id,
+        issue_date, 
+        due_date, 
+        'Issued', 
+        fine_id, 
+        'No',
+        currentDateTime, 
+        created_by || 'admin'
       ], (err, result) => {
         if (err) {
           console.error('Insert error:', err);
           return res.status(500).json({ success: false, error: err.message });
         }
         
-        const updateSql = "UPDATE master_library_books SET available_copies = available_copies - 1, issued_copies = issued_copies + 1 WHERE book_id = ?";
-        db.query(updateSql, [book_id]);
+        // ✅ Update book copies
+        const updateSql = "UPDATE master_library_books SET available_copies = available_copies - 1, issued_copies = issued_copies + 1 WHERE book_id = ? AND school_id = ?";
+        db.query(updateSql, [book_id, school_id]);
         
         res.json({ 
           success: true, 
@@ -11818,28 +17932,43 @@ app.post('/library-issue-book', async (req, res) => {
 // RETURN BOOK - FIXED
 // =============================================
 
-app.post('/library-return-book', (req, res) => {
-  const { issue_id, book_id } = req.body;
+// =============================================
+// RETURN BOOK - WITH AUTO FINE PAYMENT RECORD
+// =============================================
+app.post('/erp/library-return-book', (req, res) => {
+  const { issue_id, book_id, school_id } = req.body;
   const currentDateTime = getCurrentDateTime();
   const returnDate = currentDateTime.split(' ')[0];
   
-  console.log('Return Book Request:', { issue_id, book_id, returnDate });
+  console.log('📝 Returning book:', { issue_id, book_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
   if (!issue_id || !book_id) {
     return res.status(400).json({ success: false, message: 'Issue ID and Book ID are required' });
   }
   
-  const getIssueSql = "SELECT due_date FROM library_issued_books WHERE id = ?";
-  db.query(getIssueSql, [issue_id], async (err, issueResult) => {
+  // ✅ Get issue details
+  const getIssueSql = "SELECT due_date, student_id FROM library_issued_books WHERE id = ? AND school_id = ?";
+  db.query(getIssueSql, [issue_id, school_id], async (err, issueResult) => {
     if (err) {
       console.error('Error fetching issue:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
     if (issueResult.length === 0) {
-      return res.status(404).json({ success: false, message: 'Issue record not found' });
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Issue record not found' 
+      });
     }
     
     const dueDate = issueResult[0].due_date;
+    const studentId = issueResult[0].student_id;
     const fineAmountPerDay = await getActiveFineAmount(db);
     
     const due = new Date(dueDate);
@@ -11855,20 +17984,59 @@ app.post('/library-return-book', (req, res) => {
       fineAmount = daysOverdue * fineAmountPerDay;
     }
     
+    // ✅ Update return status
     const updateSql = `
       UPDATE library_issued_books 
       SET return_date = ?, status = ?, days_overdue = ?, fine_amount = ? 
-      WHERE id = ?
+      WHERE id = ? AND school_id = ?
     `;
     
-    db.query(updateSql, [returnDate, 'Returned', daysOverdue, fineAmount, issue_id], (err, result) => {
+    db.query(updateSql, [returnDate, 'Returned', daysOverdue, fineAmount, issue_id, school_id], (err, result) => {
       if (err) {
         console.error('Error updating return:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
       
-      const updateBookSql = "UPDATE master_library_books SET available_copies = available_copies + 1, issued_copies = issued_copies - 1 WHERE book_id = ?";
-      db.query(updateBookSql, [book_id], (err) => {
+      console.log('✅ Book returned, fineAmount:', fineAmount);
+      
+      // ✅ ✅ ✅ AUTO CREATE FINE PAYMENT RECORD IF FINE > 0
+      if (fineAmount > 0) {
+        const payment_id = `PAY${Date.now()}`;
+        const receipt_number = `FINE${Date.now()}`;
+        
+        const insertPaymentSql = `
+          INSERT INTO library_fine_payments 
+          (payment_id, issue_id, book_id, student_id, fine_amount, paid_amount, payment_date, 
+           payment_method, receipt_number, school_id, status, created_at, created_by) 
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `;
+        
+        db.query(insertPaymentSql, [
+          payment_id, 
+          issue_id, 
+          book_id, 
+          studentId, 
+          fineAmount, 
+          0,  // paid_amount = 0 (pending)
+          returnDate, 
+          'pending', 
+          receipt_number, 
+          school_id, 
+          'Pending', 
+          currentDateTime, 
+          'admin'
+        ], (err) => {
+          if (err) {
+            console.error('❌ Error creating fine payment record:', err);
+          } else {
+            console.log('✅ Fine payment record created automatically!');
+          }
+        });
+      }
+      
+      // ✅ Update book copies
+      const updateBookSql = "UPDATE master_library_books SET available_copies = available_copies + 1, issued_copies = issued_copies - 1 WHERE book_id = ? AND school_id = ?";
+      db.query(updateBookSql, [book_id, school_id], (err) => {
         if (err) console.error('Error updating book copies:', err);
       });
       
@@ -11880,7 +18048,6 @@ app.post('/library-return-book', (req, res) => {
     });
   });
 });
-
 // =============================================
 // GENERATE FINE PAYMENT ID
 // =============================================
@@ -11901,24 +18068,83 @@ const generateFinePaymentId = async (db) => {
 };
 
 // =============================================
-// GET ALL FINE PAYMENTS
 // =============================================
-
-app.get('/library-fine-payments', (req, res) => {
-  const sql = `
-    SELECT fp.*, sr.student_name, b.title as book_title
+// =============================================
+// GET FINE PAYMENTS - COMPLETE FIXED (NO GROUP BY ERROR)
+// =============================================
+app.get('/erp/library-fine-payments', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching fine payments for school:', school_id);
+  
+  let sql = `
+    SELECT DISTINCT
+      fp.id,
+      fp.payment_id,
+      fp.issue_id,
+      fp.book_id,
+      fp.student_id,
+      fp.fine_amount,
+      fp.paid_amount,
+      fp.payment_date,
+      fp.payment_method,
+      fp.receipt_number,
+      fp.school_id,
+      fp.status,
+      fp.created_at,
+      fp.created_by,
+      sr.student_name,
+      b.title as book_title
     FROM library_fine_payments fp
     LEFT JOIN student_registration sr ON fp.student_id = sr.student_id
     LEFT JOIN master_library_books b ON fp.book_id = b.book_id
+    WHERE fp.status IN ('Active', 'Pending', 'Paid') OR fp.status IS NULL
+  `;
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += ' AND fp.school_id = ?';
+    params.push(school_id);
+  }
+  
+  // ✅ ✅ ✅ CRITICAL FIX: Added ALL non-aggregated columns to GROUP BY
+  sql += `
+    GROUP BY 
+      fp.id,
+      fp.payment_id,
+      fp.issue_id,
+      fp.book_id,
+      fp.student_id,
+      fp.fine_amount,
+      fp.paid_amount,
+      fp.payment_date,
+      fp.payment_method,
+      fp.receipt_number,
+      fp.school_id,
+      fp.status,
+      fp.created_at,
+      fp.created_by,
+      sr.student_name,
+      b.title
     ORDER BY fp.id DESC
   `;
   
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result });
+  console.log('📝 SQL Query:', sql);
+  console.log('📝 Params:', params);
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching fine payments:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    console.log(`✅ Found ${result?.length || 0} fine payments`);
+    res.json({ success: true, data: result || [] });
   });
 });
-
 // =============================================
 // PAY FINE
 // =============================================
@@ -11944,10 +18170,36 @@ const generateBookId = async (db) => {
   });
 };
 
-app.get('/library-books', (req, res) => {
-  const sql = `
+// =============================================
+// =============================================
+// GET ALL BOOKS - COMPLETE FIXED (NO DUPLICATES)
+// =============================================
+app.get('/erp/library-books', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching books for school:', school_id);
+  
+  // ✅ FIXED: Removed DISTINCT and GROUP BY
+  let sql = `
     SELECT 
-      b.*,
+      b.id,
+      b.book_id,
+      b.school_id,
+      b.title,
+      b.author_id,
+      b.publisher_id,
+      b.category_id,
+      b.edition_id,
+      b.total_copies,
+      b.available_copies,
+      b.issued_copies,
+      b.location_id,
+      b.rack_no_id,
+      b.price,
+      b.status,
+      b.added_date,
+      b.created_at,
+      b.created_by,
       a.author_name,
       p.publisher_name,
       c.category_name,
@@ -11961,26 +18213,50 @@ app.get('/library-books', (req, res) => {
     LEFT JOIN master_edition e ON b.edition_id = e.edition_id
     LEFT JOIN master_location l ON b.location_id = l.location_id
     LEFT JOIN class_rack_no r ON b.rack_no_id = r.rack_no_id
-    ORDER BY b.id DESC
+    WHERE b.status = 'Active'
   `;
   
-  db.query(sql, (err, result) => {
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null') {
+    sql += ' AND b.school_id = ?';
+    params.push(school_id);
+  }
+  
+  sql += ' ORDER BY b.id DESC';
+  
+  db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Error fetching books:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    res.json({ success: true, data: result });
+    console.log(`✅ Found ${result?.length || 0} books`);
+    res.json({ success: true, data: result || [] });
   });
 });
-
-app.post('/library-books', async (req, res) => {
+// =============================================
+// CREATE BOOK - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/library-books', async (req, res) => {
   const { 
     title, author_id, publisher_id, category_id, edition_id, 
     total_copies, available_copies, location_id, rack_no_id, price, 
-    created_by 
+    created_by, school_id
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
+  
+  console.log('📝 Adding book:', { title, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
   if (!title) {
     return res.status(400).json({ success: false, message: 'Title is required' });
@@ -12006,10 +18282,23 @@ app.post('/library-books', async (req, res) => {
     `;
     
     db.query(sql, [
-      book_id, 1, title, author_id || null, publisher_id || null, category_id, edition_id || null,
-      total_copies, finalAvailableCopies, issued_copies, 
-      location_id || null, rack_no_id || null, price || null,
-      'Active', currentDateTime.split(' ')[0], currentDateTime, created_by || 'admin'
+      book_id, 
+      school_id,  // ✅ ADD school_id
+      title, 
+      author_id || null, 
+      publisher_id || null, 
+      category_id, 
+      edition_id || null,
+      total_copies, 
+      finalAvailableCopies, 
+      issued_copies, 
+      location_id || null, 
+      rack_no_id || null, 
+      price || null,
+      'Active', 
+      currentDateTime.split(' ')[0], 
+      currentDateTime, 
+      created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
@@ -12027,59 +18316,131 @@ app.post('/library-books', async (req, res) => {
   }
 });
 
-app.put('/library-books/:id', (req, res) => {
+
+// =============================================
+// UPDATE BOOK - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/library-books/:id', (req, res) => {
   const { id } = req.params;
   const { 
     title, author_id, publisher_id, category_id, edition_id, 
     total_copies, available_copies, location_id, rack_no_id, price, 
-    status, updated_by 
+    status, updated_by, school_id
   } = req.body;
-  const currentDateTime = getCurrentDateTime();
   
-  const sql = `
-    UPDATE master_library_books 
-    SET title = ?, author_id = ?, publisher_id = ?, category_id = ?, edition_id = ?, 
-        total_copies = ?, available_copies = ?, location_id = ?, rack_no_id = ?, 
-        price = ?, status = ?, updated_at = ?, updated_by = ?
-    WHERE id = ?
-  `;
+  console.log('📝 Updating book:', { id, school_id });
   
-  db.query(sql, [
-    title, author_id || null, publisher_id || null, category_id, edition_id || null,
-    total_copies, available_copies, location_id || null, rack_no_id || null, price || null,
-    status || 'Active', currentDateTime, updated_by || 'admin', id
-  ], (err) => {
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if book exists and belongs to this school
+  const checkSql = "SELECT id FROM master_library_books WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Update error:', err);
+      console.error('Check error:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
-    res.json({ success: true, message: 'Book updated successfully' });
-  });
-});
-
-app.delete('/library-books/:id', (req, res) => {
-  const { id } = req.params;
-  
-  const checkSql = "SELECT COUNT(*) as count FROM library_issued_books WHERE book_id = (SELECT book_id FROM master_library_books WHERE id = ?)";
-  db.query(checkSql, [id], (err, result) => {
-    if (err) {
-      return res.status(500).json({ success: false, error: err.message });
-    }
-    
-    if (result[0].count > 0) {
-      return res.status(400).json({ 
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
         success: false, 
-        message: `Cannot delete: This book is issued to ${result[0].count} student(s)` 
+        message: 'Book not found for this school' 
       });
     }
     
-    const sql = "DELETE FROM master_library_books WHERE id = ?";
-    db.query(sql, [id], (err) => {
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      UPDATE master_library_books 
+      SET title = ?, author_id = ?, publisher_id = ?, category_id = ?, edition_id = ?, 
+          total_copies = ?, available_copies = ?, location_id = ?, rack_no_id = ?, 
+          price = ?, status = ?, updated_at = ?, updated_by = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      title, 
+      author_id || null, 
+      publisher_id || null, 
+      category_id, 
+      edition_id || null,
+      total_copies, 
+      available_copies, 
+      location_id || null, 
+      rack_no_id || null, 
+      price || null,
+      status || 'Active', 
+      currentDateTime, 
+      updated_by || 'admin',
+      id, 
+      school_id
+    ], (err) => {
       if (err) {
-        console.error('Delete error:', err);
+        console.error('Update error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
-      res.json({ success: true, message: 'Book deleted successfully' });
+      res.json({ success: true, message: 'Book updated successfully' });
+    });
+  });
+});
+
+// =============================================
+// DELETE BOOK - WITH SCHOOL ID (FIXED)
+// =============================================
+app.delete('/erp/library-books/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🗑️ Deleting book:', { id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if book exists and belongs to this school
+  const checkSql = "SELECT id, book_id FROM master_library_books WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Book not found for this school' 
+      });
+    }
+    
+    // ✅ Check if book is issued
+    const bookId = checkResult[0].book_id;
+    const checkIssueSql = "SELECT COUNT(*) as count FROM library_issued_books WHERE book_id = ? AND return_date IS NULL";
+    db.query(checkIssueSql, [bookId], (err, issueResult) => {
+      if (err) {
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      
+      if (issueResult[0].count > 0) {
+        return res.status(400).json({ 
+          success: false, 
+          message: `Cannot delete: This book is currently issued to ${issueResult[0].count} student(s)` 
+        });
+      }
+      
+      // ✅ Delete book with school_id
+      const deleteSql = "DELETE FROM master_library_books WHERE id = ? AND school_id = ?";
+      db.query(deleteSql, [id, school_id], (err) => {
+        if (err) {
+          console.error('Delete error:', err);
+          return res.status(500).json({ success: false, error: err.message });
+        }
+        res.json({ success: true, message: 'Book deleted successfully' });
+      });
     });
   });
 });
@@ -12103,30 +18464,111 @@ const generateRequestId = async (db) => {
   });
 };
 
-app.get('/library-card-requests', (req, res) => {
-  const sql = `
-    SELECT cr.*, sr.student_name, cm.class_name, sess.session_name
-    FROM library_card_requests cr
-    LEFT JOIN student_registration sr ON cr.student_id = sr.student_id
-    LEFT JOIN class_master cm ON cr.class_id = cm.class_id
-    LEFT JOIN master_session sess ON cr.session_id = sess.session_id
-    ORDER BY cr.id DESC
-  `;
-  
-  db.query(sql, (err, result) => {
-    if (err) {
-      console.error('Error fetching card requests:', err);
-      return res.status(500).json({ success: false, error: err.message });
+// =============================================
+// GET CARD REQUESTS - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// GET CARD REQUESTS - COMPLETE FIXED (NO DUPLICATES)
+// =============================================
+// =============================================
+// GET CARD REQUESTS - FIXED (No Duplicates)
+// =============================================
+app.get('/erp/library-card-requests', (req, res) => {
+    const { school_id } = req.query;
+    
+    console.log('📊 Fetching card requests for school:', school_id);
+    
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
-    res.json({ success: true, data: result });
-  });
+    
+    // ✅ FIXED: INNER JOIN + DISTINCT + GROUP BY
+    const sql = `
+        SELECT DISTINCT
+            cr.id,
+            cr.request_id,
+            cr.school_id,
+            cr.student_id,
+            cr.class_id,
+            cr.session_id,
+            cr.card_fee,
+            cr.fee_paid,
+            cr.payment_date,
+            cr.payment_mode,
+            cr.receipt_number,
+            cr.card_status,
+            cr.card_issued_date,
+            cr.card_expiry_date,
+            cr.status,
+            cr.created_at,
+            cr.created_by,
+            sr.student_name,
+            cm.class_name,
+            sess.session_name
+        FROM library_card_requests cr
+        INNER JOIN student_registration sr ON cr.student_id = sr.student_id 
+            AND cr.school_id = sr.school_id
+            AND sr.status = 'Active'
+        INNER JOIN class_master cm ON cr.class_id = cm.class_id
+        INNER JOIN master_session sess ON cr.session_id = sess.session_id
+        WHERE cr.school_id = ?
+            AND cr.status = 'Active'
+        GROUP BY 
+            cr.id,
+            cr.request_id,
+            cr.school_id,
+            cr.student_id,
+            cr.class_id,
+            cr.session_id,
+            cr.card_fee,
+            cr.fee_paid,
+            cr.payment_date,
+            cr.payment_mode,
+            cr.receipt_number,
+            cr.card_status,
+            cr.card_issued_date,
+            cr.card_expiry_date,
+            cr.status,
+            cr.created_at,
+            cr.created_by,
+            sr.student_name,
+            cm.class_name,
+            sess.session_name
+        ORDER BY cr.id DESC
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('❌ Error fetching card requests:', err);
+            return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+            });
+        }
+        console.log(`✅ Found ${result?.length || 0} card requests`);
+        res.json({ success: true, data: result || [] });
+    });
 });
 
-app.post('/library-card-requests', async (req, res) => {
-  const { student_id, class_id, session_id, card_fee, payment_mode, created_by } = req.body;
+// =============================================
+// CREATE CARD REQUEST - WITH SCHOOL ID (FIXED)
+// =============================================
+// ✅ CREATE CARD REQUEST - WITH SCHOOL ID (FIXED)
+app.post('/erp/library-card-requests', async (req, res) => {
+  const { student_id, class_id, session_id, card_fee, payment_mode, created_by, school_id } = req.body;
   const currentDateTime = getCurrentDateTime();
   
-  console.log('Card request data:', req.body);
+  console.log('📝 Card request:', { student_id, class_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
   if (!student_id) {
     return res.status(400).json({ success: false, message: 'Student ID is required' });
@@ -12141,14 +18583,26 @@ app.post('/library-card-requests', async (req, res) => {
     
     const sql = `
       INSERT INTO library_card_requests 
-      (request_id, student_id, class_id, session_id, card_fee, fee_paid, payment_date, 
+      (request_id, school_id, student_id, class_id, session_id, card_fee, fee_paid, payment_date, 
        payment_mode, receipt_number, card_status, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      request_id, student_id, class_id, session_id || null, card_fee || '100', 'Yes', currentDateTime.split(' ')[0],
-      payment_mode || 'cash', receipt_number, 'Pending', 'Active', currentDateTime, created_by || 'admin'
+      request_id, 
+      school_id,
+      student_id, 
+      class_id, 
+      session_id || null, 
+      card_fee || '100', 
+      'Yes', 
+      currentDateTime.split(' ')[0],
+      payment_mode || 'cash', 
+      receipt_number, 
+      'Pending', 
+      'Active', 
+      currentDateTime, 
+      created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
@@ -12166,42 +18620,87 @@ app.post('/library-card-requests', async (req, res) => {
   }
 });
 
-app.put('/library-card-requests/:id/status', (req, res) => {
+
+// =============================================
+// UPDATE CARD STATUS - WITH SCHOOL ID (FIXED)
+// =============================================
+// ✅ UPDATE CARD STATUS - WITH SCHOOL ID (FIXED)
+app.put('/erp/library-card-requests/:id/status', (req, res) => {
   const { id } = req.params;
-  const { card_status } = req.body;
+  const { card_status, school_id } = req.body;
   const currentDateTime = getCurrentDateTime();
   const expiryDate = new Date();
   expiryDate.setFullYear(expiryDate.getFullYear() + 1);
   
-  const sql = `
-    UPDATE library_card_requests 
-    SET card_status = ?, card_issued_date = ?, card_expiry_date = ?, updated_at = ?
-    WHERE id = ?
-  `;
+  console.log('📝 Updating card status:', { id, card_status, school_id });
   
-  db.query(sql, [card_status, currentDateTime.split(' ')[0], expiryDate.toISOString().split('T')[0], currentDateTime, id], (err) => {
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  const checkSql = "SELECT id FROM library_card_requests WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Update error:', err);
+      console.error('Check error:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
-    res.json({ success: true, message: `Card ${card_status} successfully` });
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Card request not found for this school' 
+      });
+    }
+    
+    const sql = `
+      UPDATE library_card_requests 
+      SET card_status = ?, card_issued_date = ?, card_expiry_date = ?, updated_at = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      card_status, 
+      currentDateTime.split(' ')[0], 
+      expiryDate.toISOString().split('T')[0], 
+      currentDateTime,
+      id, 
+      school_id
+    ], (err) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: `Card ${card_status} successfully` });
+    });
   });
 });
 
 // =============================================
 // PAY FINE - SINGLE CORRECT API
 // =============================================
-
-app.post('/library-pay-fine', async (req, res) => {
-  const { issue_id, book_id, student_id, fine_amount, paid_amount, payment_method, created_by } = req.body;
+// =============================================
+// PAY FINE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/library-pay-fine', async (req, res) => {
+  const { 
+    issue_id, book_id, student_id, fine_amount, paid_amount, 
+    payment_method, created_by, school_id 
+  } = req.body;
+  
   const currentDateTime = getCurrentDateTime();
   const paymentDate = currentDateTime.split(' ')[0];
   
-  console.log('Pay Fine Request:', { 
-    issue_id, book_id, student_id, fine_amount, paid_amount, payment_method 
-  });
+  console.log('💰 Paying fine:', { issue_id, student_id, school_id });
   
-  // Validation
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
   if (!issue_id) {
     return res.status(400).json({ success: false, message: 'Issue ID is required' });
   }
@@ -12222,22 +18721,33 @@ app.post('/library-pay-fine', async (req, res) => {
     const sql = `
       INSERT INTO library_fine_payments 
       (payment_id, issue_id, book_id, student_id, fine_amount, paid_amount, payment_date, 
-       payment_method, receipt_number, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       payment_method, receipt_number, school_id, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      payment_id, issue_id, book_id, student_id, fine_amount || paid_amount, paid_amount, paymentDate,
-      payment_method, receipt_number, 'Paid', currentDateTime, created_by || 'admin'
+      payment_id, 
+      issue_id, 
+      book_id, 
+      student_id, 
+      fine_amount || paid_amount, 
+      paid_amount, 
+      paymentDate,
+      payment_method, 
+      receipt_number,
+      school_id,  // ✅ ADD school_id
+      'Paid', 
+      currentDateTime, 
+      created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
       
-      // Update issued book - mark fine as paid
-      const updateIssueSql = "UPDATE library_issued_books SET fine_paid = 'Yes' WHERE id = ?";
-      db.query(updateIssueSql, [issue_id], (err) => {
+      // ✅ Update issued book - mark fine as paid
+      const updateIssueSql = "UPDATE library_issued_books SET fine_paid = 'Yes' WHERE id = ? AND school_id = ?";
+      db.query(updateIssueSql, [issue_id, school_id], (err) => {
         if (err) console.error('Error updating fine paid status:', err);
       });
       
@@ -12258,33 +18768,479 @@ app.post('/library-pay-fine', async (req, res) => {
 });
 
 
+// =============================================
+// UPDATE FINE PAYMENT - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/library-fine-payments/:id', (req, res) => {
+  const { id } = req.params;
+  const { 
+    fine_amount, paid_amount, payment_method, updated_by, school_id 
+  } = req.body;
+  const currentDateTime = getCurrentDateTime();
+  
+  console.log('📝 Updating fine payment:', { id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if payment exists and belongs to this school
+  const checkSql = "SELECT id FROM library_fine_payments WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Fine payment not found for this school' 
+      });
+    }
+    
+    const sql = `
+      UPDATE library_fine_payments 
+      SET fine_amount = ?, paid_amount = ?, payment_method = ?, 
+          updated_at = ?, updated_by = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      fine_amount, 
+      paid_amount, 
+      payment_method,
+      currentDateTime, 
+      updated_by || 'admin',
+      id, 
+      school_id
+    ], (err) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: 'Fine payment updated successfully' });
+    });
+  });
+});
+
+// =============================================
+// DELETE FINE PAYMENT - WITH SCHOOL ID (FIXED)
+// =============================================
+app.delete('/erp/library-fine-payments/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  const currentDateTime = getCurrentDateTime();
+  
+  console.log('🗑️ Deleting fine payment:', { id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if payment exists and belongs to this school
+  const checkSql = "SELECT id FROM library_fine_payments WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Fine payment not found for this school' 
+      });
+    }
+    
+    const sql = "UPDATE library_fine_payments SET status = 'Inactive', updated_at = ? WHERE id = ? AND school_id = ?";
+    db.query(sql, [currentDateTime, id, school_id], (err) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: 'Fine payment deleted successfully' });
+    });
+  });
+});
+
+// =============================================
+// UPDATE ISSUED BOOK DUE DATE - WITH SCHOOL ID
+// =============================================
+app.put('/erp/library-issued-books/:id', (req, res) => {
+  const { id } = req.params;
+  const { due_date, school_id } = req.body;
+  const currentDateTime = getCurrentDateTime();
+  
+  console.log('📝 Updating issued book due date:', { id, due_date, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  if (!due_date) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Due date is required' 
+    });
+  }
+  
+  // ✅ Check if record exists and belongs to this school
+  const checkSql = "SELECT id, due_date FROM library_issued_books WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Issued book record not found for this school' 
+      });
+    }
+    
+    // ✅ Update due date
+    const sql = `
+      UPDATE library_issued_books 
+      SET due_date = ?, updated_at = ?, updated_by = 'admin'
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [due_date, currentDateTime, id, school_id], (err, result) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      
+      console.log('✅ Due date updated successfully for ID:', id);
+      res.json({ 
+        success: true, 
+        message: 'Due date updated successfully' 
+      });
+    });
+  });
+});
+
+// =============================================
+// DELETE ISSUED BOOK RECORD - WITH SCHOOL ID
+// =============================================
+app.delete('/erp/library-issued-books/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🗑️ Deleting issued book record:', { id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if record exists and belongs to this school
+  const checkSql = "SELECT id, book_id FROM library_issued_books WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Issued book record not found for this school' 
+      });
+    }
+    
+    const bookId = checkResult[0].book_id;
+    
+    // ✅ If book is issued, increase available copies
+    const updateBookSql = `
+      UPDATE master_library_books 
+      SET available_copies = available_copies + 1, 
+          issued_copies = issued_copies - 1 
+      WHERE book_id = ? AND school_id = ?
+    `;
+    
+    db.query(updateBookSql, [bookId, school_id], (err) => {
+      if (err) {
+        console.error('Error updating book copies:', err);
+        // Continue with deletion even if book update fails
+      }
+      
+      // ✅ Delete the issued record
+      const deleteSql = "DELETE FROM library_issued_books WHERE id = ? AND school_id = ?";
+      db.query(deleteSql, [id, school_id], (err) => {
+        if (err) {
+          console.error('Delete error:', err);
+          return res.status(500).json({ success: false, error: err.message });
+        }
+        
+        console.log('✅ Issued book record deleted successfully:', id);
+        res.json({ 
+          success: true, 
+          message: 'Issued book record deleted successfully' 
+        });
+      });
+    });
+  });
+});
+
+// =============================================
+// MANUALLY ADD FINE PAYMENT - WITH SCHOOL ID
+// =============================================
+app.post('/erp/library-fine-payments/manual', async (req, res) => {
+  const { 
+    issue_id, book_id, student_id, fine_amount, paid_amount, 
+    payment_method, created_by, school_id 
+  } = req.body;
+  
+  const currentDateTime = getCurrentDateTime();
+  const paymentDate = currentDateTime.split(' ')[0];
+  
+  console.log('💰 Manual Fine Payment:', { issue_id, student_id, school_id, fine_amount, paid_amount });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  if (!issue_id) {
+    return res.status(400).json({ success: false, message: 'Issue ID is required' });
+  }
+  if (!book_id) {
+    return res.status(400).json({ success: false, message: 'Book ID is required' });
+  }
+  if (!student_id) {
+    return res.status(400).json({ success: false, message: 'Student ID is required' });
+  }
+  if (!paid_amount || paid_amount <= 0) {
+    return res.status(400).json({ success: false, message: 'Valid paid amount is required' });
+  }
+  
+  try {
+    const payment_id = `PAY${Date.now()}`;
+    const receipt_number = `FINE${Date.now()}`;
+    
+    // Check if payment already exists for this issue
+    const checkSql = "SELECT id FROM library_fine_payments WHERE issue_id = ? AND school_id = ?";
+    const checkResult = await new Promise((resolve, reject) => {
+      db.query(checkSql, [issue_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    if (checkResult.length > 0) {
+      // Update existing payment
+      const updateSql = `
+        UPDATE library_fine_payments 
+        SET fine_amount = ?, paid_amount = ?, payment_method = ?, 
+            payment_date = ?, receipt_number = ?, 
+            updated_at = ?, updated_by = ?
+        WHERE issue_id = ? AND school_id = ?
+      `;
+      
+      await new Promise((resolve, reject) => {
+        db.query(updateSql, [
+          fine_amount, paid_amount, payment_method, 
+          paymentDate, receipt_number,
+          currentDateTime, created_by || 'admin',
+          issue_id, school_id
+        ], (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } else {
+      // Insert new payment
+      const insertSql = `
+        INSERT INTO library_fine_payments 
+        (payment_id, issue_id, book_id, student_id, fine_amount, paid_amount, payment_date, 
+         payment_method, receipt_number, school_id, status, created_at, created_by) 
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `;
+      
+      await new Promise((resolve, reject) => {
+        db.query(insertSql, [
+          payment_id, issue_id, book_id, student_id, 
+          fine_amount || paid_amount, paid_amount, paymentDate,
+          payment_method, receipt_number, school_id, 
+          'Paid', currentDateTime, created_by || 'admin'
+        ], (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    }
+    
+    // Update issued book - mark fine as paid
+    const updateIssueSql = "UPDATE library_issued_books SET fine_paid = 'Yes', updated_at = ? WHERE id = ? AND school_id = ?";
+    await new Promise((resolve, reject) => {
+      db.query(updateIssueSql, [currentDateTime, issue_id, school_id], (err) => {
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+    
+    res.json({ 
+      success: true, 
+      message: 'Fine payment recorded successfully', 
+      data: { 
+        receipt_number: receipt_number,
+        payment_id: payment_id
+      } 
+    });
+    
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Failed to record fine payment', 
+      error: error.message 
+    });
+  }
+});
+
+
 
 // =========================
 // EXPENSE HEAD MASTER API
 // =========================
 
 // GET all expense heads
-app.get('/expense-heads', function (req, res) {
-  const sql = "SELECT * FROM expense_head ORDER BY id DESC";
+// =============================================
+// GET EXPENSE HEADS - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// GET EXPENSE HEADS - WITHOUT SCHOOL ID (TEMPORARY)
+// =============================================
+// GET all expense heads
+app.get('/erp/expense-heads', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
+  console.log('📊 Fetching expense heads for school:', school_id);
+  
+  // ✅ TEMPORARY: Remove school_id filter if column doesn't exist
+  let sql = "SELECT * FROM expense_head WHERE status = 'Active' OR status IS NULL ORDER BY expense_head_name ASC";
+  
+  db.query(sql, (err, result) => {
     if (err) {
       console.error('Error fetching expense heads:', err);
-      return res.status(500).json({
-        success: false,
-        message: 'Error fetching data',
-        error: err
+      return res.status(500).json({ 
+        success: false, 
+        message: 'Error fetching data', 
+        error: err.message 
       });
     }
+    console.log(`✅ Found ${result?.length || 0} expense heads`);
     res.json({
       success: true,
-      data: result
+      data: result || []
+    });
+  });
+});
+
+// =============================================
+// UPDATE EXPENSE HEAD - WITH SCHOOL ID
+// =============================================
+app.put('/erp/expense-heads/:id', (req, res) => {
+  const { id } = req.params;
+  const {
+    school_id,
+    expense_head_name,
+    status,
+    updated_by
+  } = req.body;
+
+  console.log('📝 Updating expense head:', { id, school_id });
+
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  if (!expense_head_name || !expense_head_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Expense head name is required'
+    });
+  }
+
+  // ✅ Check if expense head exists and belongs to this school
+  const checkSql = "SELECT id FROM expense_head WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking expense head',
+        error: err.message
+      });
+    }
+
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Expense head not found for this school'
+      });
+    }
+
+    // ✅ FIXED: Remove updated_at - table doesn't have this column
+    const sql = `
+      UPDATE expense_head 
+      SET 
+        expense_head_name = ?,
+        status = ?
+      WHERE id = ? AND school_id = ?
+    `;
+
+    db.query(sql, [
+      expense_head_name.trim(),
+      status || 'Active',
+      id,
+      school_id
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Expense head not found'
+        });
+      }
+
+      console.log('✅ Expense head updated successfully, ID:', id);
+      res.json({
+        success: true,
+        message: 'Expense head updated successfully'
+      });
     });
   });
 });
 
 // GET single expense head
-app.get('/expense-heads/:id', function (req, res) {
+app.get('/erp/expense-heads/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM expense_head WHERE id = ?";
   
@@ -12326,13 +19282,33 @@ const generateExpenseHeadId = async (db) => {
 };
 
 // POST - Create new expense head
-app.post('/expense-heads', async function (req, res) {
+// =============================================
+// CREATE EXPENSE HEAD - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/expense-heads', async (req, res) => {
   const {
     school_id,
     expense_head_name,
     status,
     created_by
   } = req.body;
+  
+  console.log('📝 Creating expense head:', { expense_head_name, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  if (!expense_head_name || !expense_head_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Expense head name is required'
+    });
+  }
   
   try {
     const expense_head_id = await generateExpenseHeadId(db);
@@ -12344,84 +19320,104 @@ app.post('/expense-heads', async function (req, res) {
       VALUES (?, ?, ?, ?, ?, ?)
     `;
     
-    db.query(
-      sql,
-      [school_id || 1, expense_head_id, expense_head_name, status || 'Active', currentDateTime, created_by || '1'],
-      function (err, result) {
-        if (err) {
-          console.error('Insert error:', err);
-          return res.status(500).json({
-            success: false,
-            message: 'Insert failed',
-            error: err
-          });
-        }
-        
-        res.json({
-          success: true,
-          message: 'Expense head added successfully',
-          data: {
-            id: result.insertId,
-            expense_head_id: expense_head_id
-          }
-        });
-      }
-    );
-  } catch (error) {
-    console.error('Server error:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Server error',
-      error: error
-    });
-  }
-});
-
-// PUT - Update expense head
-app.put('/expense-heads/:id', function (req, res) {
-  const id = req.params.id;
-  const {
-    expense_head_name,
-    status,
-    updated_by
-  } = req.body;
-  
-  const currentDateTime = getCurrentDateTime();
-  
-  const sql = `
-    UPDATE expense_head
-    SET
-      expense_head_name = ?,
-      status = ?,
-      updated_by = ?,
-      updated_at = ?
-    WHERE id = ?
-  `;
-  
-  db.query(
-    sql,
-    [expense_head_name, status, updated_by || '1', currentDateTime, id],
-    function (err, result) {
+    db.query(sql, [
+      school_id,  // ✅ ADD school_id
+      expense_head_id, 
+      expense_head_name.trim(), 
+      status || 'Active', 
+      currentDateTime, 
+      created_by || 'admin'
+    ], (err, result) => {
       if (err) {
-        console.error('Update error:', err);
+        console.error('Insert error:', err);
         return res.status(500).json({
           success: false,
-          message: 'Update failed',
-          error: err
+          message: 'Insert failed',
+          error: err.message
         });
       }
       
       res.json({
         success: true,
-        message: 'Expense head updated successfully',
-        result
+        message: 'Expense head added successfully',
+        data: {
+          id: result.insertId,
+          expense_head_id: expense_head_id
+        }
+      });
+    });
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// PUT - Update expense head
+// =============================================
+// UPDATE EXPENSE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/expenses/:id', (req, res) => {
+  const { id } = req.params;
+  const { 
+    expense_head_id, expense_date, amount, description, 
+    session_id, month, year, status, updated_by, school_id 
+  } = req.body;
+  
+  console.log('📝 Updating expense:', { id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if expense exists and belongs to this school
+  const checkSql = "SELECT id FROM expenses WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Expense not found for this school' 
       });
     }
-  );
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      UPDATE expenses 
+      SET expense_head_id = ?, expense_date = ?, amount = ?, description = ?, 
+          session_id = ?, month = ?, year = ?, status = ?, 
+          updated_at = ?, updated_by = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      expense_head_id, expense_date, amount, description || null,
+      session_id || null, month, year, status || 'Active',
+      currentDateTime, updated_by || 'admin',
+      id, school_id
+    ], (err) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: 'Expense updated successfully' });
+    });
+  });
 });
 
 // DELETE - Delete expense head
-app.delete('/expense-heads/:id', function (req, res) {
+app.delete('/erp/expense-heads/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this expense head is used in any expenses
@@ -12462,78 +19458,570 @@ app.delete('/expense-heads/:id', function (req, res) {
   });
 });
 
-
-// GET all expenses with joins
-app.get('/expenses', (req, res) => {
-  const sql = `
+// =============================================
+// GET ALL EXPENSES - WITH SCHOOL ID (FIXED)
+// =============================================
+// GET ALL EXPENSES - WITH SCHOOL ID (FIXED)
+app.get('/erp/expenses', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching expenses for school:', school_id);
+  
+  let sql = `
     SELECT e.*, eh.expense_head_name
     FROM expenses e
     LEFT JOIN expense_head eh ON e.expense_head_id = eh.expense_head_id
-    ORDER BY e.id DESC
+    WHERE e.status = 'Active'
   `;
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err });
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += ' AND e.school_id = ?';
+    params.push(school_id);
+  }
+  
+  sql += ' ORDER BY e.id DESC';
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('Error fetching expenses:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    console.log(`✅ Found ${result?.length || 0} expenses`);
     res.json({ success: true, data: result });
   });
 });
-
 // POST - Create expense
-app.post('/expenses', async (req, res) => {
-  const { expense_head_id, expense_date, amount, description, session_id, month, year, status, created_by } = req.body;
+// =============================================
+// CREATE EXPENSE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/expenses', async (req, res) => {
+  const { 
+    expense_head_id, expense_date, amount, description, 
+    session_id, month, year, status, created_by, school_id 
+  } = req.body;
+  
   const expense_id = `EXP${Date.now()}`;
   const currentDateTime = getCurrentDateTime();
   
-  const sql = `INSERT INTO expenses (expense_id, school_id, expense_head_id, expense_date, amount, description, session_id, month, year, status, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  console.log('📝 Creating expense:', { expense_head_id, amount, school_id });
   
-  db.query(sql, [expense_id, 1, expense_head_id, expense_date, amount, description, session_id, month, year, status || 'Active', currentDateTime, created_by || 'admin'], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, message: 'Expense added', data: { id: result.insertId, expense_id } });
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  if (!expense_head_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Expense head is required' 
+    });
+  }
+  
+  if (!amount || amount <= 0) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Valid amount is required' 
+    });
+  }
+  
+  const sql = `
+    INSERT INTO expenses 
+    (expense_id, school_id, expense_head_id, expense_date, amount, description, 
+     session_id, month, year, status, created_at, created_by) 
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `;
+  
+  db.query(sql, [
+    expense_id, 
+    school_id,  // ✅ ADD school_id
+    expense_head_id, 
+    expense_date, 
+    amount, 
+    description || null,
+    session_id || null, 
+    month || new Date().getMonth() + 1, 
+    year || new Date().getFullYear(), 
+    status || 'Active', 
+    currentDateTime, 
+    created_by || 'admin'
+  ], (err, result) => {
+    if (err) {
+      console.error('Insert error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    res.json({ 
+      success: true, 
+      message: 'Expense added successfully', 
+      data: { id: result.insertId, expense_id } 
+    });
   });
 });
+
+
 
 // PUT - Update expense
-app.put('/expenses/:id', (req, res) => {
+// =============================================
+// UPDATE EXPENSE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/expenses/:id', (req, res) => {
   const { id } = req.params;
-  const { expense_head_id, expense_date, amount, description, session_id, month, year, status, updated_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
+  const { 
+    expense_head_id, expense_date, amount, description, 
+    session_id, month, year, status, updated_by, school_id 
+  } = req.body;
   
-  const sql = `UPDATE expenses SET expense_head_id = ?, expense_date = ?, amount = ?, description = ?, session_id = ?, month = ?, year = ?, status = ?, updated_at = ?, updated_by = ? WHERE id = ?`;
+  console.log('📝 Updating expense:', { id, school_id });
   
-  db.query(sql, [expense_head_id, expense_date, amount, description, session_id, month, year, status, currentDateTime, updated_by || 'admin', id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, message: 'Expense updated' });
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if expense exists and belongs to this school
+  const checkSql = "SELECT id FROM expenses WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Expense not found for this school' 
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      UPDATE expenses 
+      SET expense_head_id = ?, expense_date = ?, amount = ?, description = ?, 
+          session_id = ?, month = ?, year = ?, status = ?, 
+          updated_at = ?, updated_by = ?
+      WHERE id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      expense_head_id, expense_date, amount, description || null,
+      session_id || null, month, year, status || 'Active',
+      currentDateTime, updated_by || 'admin',
+      id, school_id
+    ], (err) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: 'Expense updated successfully' });
+    });
   });
 });
-
 // DELETE - Delete expense
-app.delete('/expenses/:id', (req, res) => {
+// =============================================
+// DELETE EXPENSE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.delete('/erp/expenses/:id', (req, res) => {
   const { id } = req.params;
-  db.query("DELETE FROM expenses WHERE id = ?", [id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, message: 'Expense deleted' });
+  const { school_id } = req.query;
+  
+  console.log('🗑️ Deleting expense:', { id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if expense exists and belongs to this school
+  const checkSql = "SELECT id FROM expenses WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Expense not found for this school' 
+      });
+    }
+    
+    const sql = "DELETE FROM expenses WHERE id = ? AND school_id = ?";
+    db.query(sql, [id, school_id], (err) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: 'Expense deleted successfully' });
+    });
   });
 });
 
+
+
+
+// =============================================
+// GET FINANCIAL SUMMARY - NET PROFIT/LOSS
+// =============================================
+app.get('/erp/financial-summary', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching financial summary for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Total Fee Collected (current month)
+  const currentMonth = new Date().toLocaleString('default', { month: 'long' });
+  const currentYear = new Date().getFullYear();
+  
+  const feeSql = `
+    SELECT COALESCE(SUM(CAST(paid_amount AS DECIMAL(10,2))), 0) as total_fee
+    FROM fee_payments
+    WHERE school_id = ? 
+      AND month = ?
+      AND year = ?
+      AND status = 'Active'
+  `;
+  
+  db.query(feeSql, [school_id, currentMonth, currentYear], (err, feeResult) => {
+    if (err) {
+      console.error('Error fetching fee total:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    const totalFeeCollected = parseFloat(feeResult[0]?.total_fee || 0);
+    
+    // ✅ Total Staff Salary (current month)
+    const salarySql = `
+      SELECT COALESCE(SUM(CAST(total_salary AS DECIMAL(10,2))), 0) as total_salary
+      FROM employee_salary
+      WHERE school_id = ? 
+        AND month = ?
+        AND year = ?
+    `;
+    
+    db.query(salarySql, [school_id, currentMonth, currentYear], (err, salaryResult) => {
+      if (err) {
+        console.error('Error fetching salary total:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      const totalStaffSalary = parseFloat(salaryResult[0]?.total_salary || 0);
+      
+      // ✅ Total Expenses (current month)
+      const expenseSql = `
+        SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total_expense
+        FROM expenses
+        WHERE school_id = ? 
+          AND month = ?
+          AND year = ?
+          AND status = 'Active'
+      `;
+      
+      db.query(expenseSql, [school_id, currentMonth, currentYear], (err, expenseResult) => {
+        if (err) {
+          console.error('Error fetching expense total:', err);
+          return res.status(500).json({ 
+            success: false, 
+            error: err.message 
+          });
+        }
+        
+        const totalExpenses = parseFloat(expenseResult[0]?.total_expense || 0);
+        
+        // ✅ Calculate Net Profit/Loss
+        const netProfitLoss = totalFeeCollected - totalStaffSalary - totalExpenses;
+        const isProfit = netProfitLoss >= 0;
+        
+        res.json({
+          success: true,
+          data: {
+            total_fee_collected: totalFeeCollected,
+            total_staff_salary: totalStaffSalary,
+            total_expenses: totalExpenses,
+            net_profit_loss: netProfitLoss,
+            is_profit: isProfit,
+            month: currentMonth,
+            year: currentYear,
+            // ✅ Previous month comparison
+            previous_month: new Date(new Date().setMonth(new Date().getMonth() - 1)).toLocaleString('default', { month: 'long' })
+          }
+        });
+      });
+    });
+  });
+});
+
+// =============================================
+// GET FINANCIAL SUMMARY - MONTH WISE (For Charts)
+// =============================================
+app.get('/erp/financial-summary-monthly', (req, res) => {
+  const { school_id, year } = req.query;
+  
+  console.log('📊 Fetching monthly financial summary for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const targetYear = year || new Date().getFullYear();
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 
+                  'July', 'August', 'September', 'October', 'November', 'December'];
+  
+  let results = [];
+  let completed = 0;
+  
+  months.forEach((month, index) => {
+    const monthNumber = index + 1;
+    
+    // Fee collected
+    const feeSql = `
+      SELECT COALESCE(SUM(CAST(paid_amount AS DECIMAL(10,2))), 0) as total
+      FROM fee_payments
+      WHERE school_id = ? AND month = ? AND year = ? AND status = 'Active'
+    `;
+    
+    db.query(feeSql, [school_id, month, targetYear], (err, feeResult) => {
+      if (err) {
+        console.error('Error:', err);
+        results.push({ month, fee: 0, salary: 0, expense: 0, profit: 0 });
+        completed++;
+        if (completed === months.length) {
+          res.json({ success: true, data: results });
+        }
+        return;
+      }
+      
+      const fee = parseFloat(feeResult[0]?.total || 0);
+      
+      // Salary
+      const salarySql = `
+        SELECT COALESCE(SUM(CAST(total_salary AS DECIMAL(10,2))), 0) as total
+        FROM employee_salary
+        WHERE school_id = ? AND month = ? AND year = ?
+      `;
+      
+      db.query(salarySql, [school_id, month, targetYear], (err, salaryResult) => {
+        if (err) {
+          console.error('Error:', err);
+          results.push({ month, fee, salary: 0, expense: 0, profit: 0 });
+          completed++;
+          if (completed === months.length) {
+            res.json({ success: true, data: results });
+          }
+          return;
+        }
+        
+        const salary = parseFloat(salaryResult[0]?.total || 0);
+        
+        // Expense
+        const expenseSql = `
+          SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total
+          FROM expenses
+          WHERE school_id = ? AND month = ? AND year = ? AND status = 'Active'
+        `;
+        
+        db.query(expenseSql, [school_id, month, targetYear], (err, expenseResult) => {
+          if (err) {
+            console.error('Error:', err);
+            results.push({ month, fee, salary, expense: 0, profit: 0 });
+            completed++;
+            if (completed === months.length) {
+              res.json({ success: true, data: results });
+            }
+            return;
+          }
+          
+          const expense = parseFloat(expenseResult[0]?.total || 0);
+          const profit = fee - salary - expense;
+          
+          results.push({
+            month,
+            month_number: monthNumber,
+            fee_collected: fee,
+            staff_salary: salary,
+            expenses: expense,
+            net_profit: profit,
+            is_profit: profit >= 0
+          });
+          
+          completed++;
+          if (completed === months.length) {
+            res.json({ success: true, data: results });
+          }
+        });
+      });
+    });
+  });
+});
+
+console.log('✅ Financial Summary APIs loaded');
 
 // Add this to your server.js
 
 // Get attendance summary for all students
-app.get('/attendance-summary-all', (req, res) => {
-  const sql = `
-    SELECT 
-      COUNT(CASE WHEN attendance_status = 'present' THEN 1 END) as present,
-      COUNT(*) as total
-    FROM student_attendance
-    WHERE date >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+// =============================================
+// FIXED: ATTENDANCE SUMMARY - COUNTS ALL STUDENTS
+// =============================================
+app.get('/erp/attendance-summary-all', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Attendance Summary Request - School:', school_id);
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ STEP 1: Get total active students for this school
+  const totalSql = `
+    SELECT COUNT(DISTINCT sr.student_id) as total
+    FROM student_registration sr
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+    WHERE sr.school_id = ? 
+      AND sr.status = 'Active' 
+      AND sd.status = 'Active'
   `;
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err });
-    res.json({ success: true, data: result[0] });
+  
+  db.query(totalSql, [school_id], (err, totalResult) => {
+    if (err) {
+      console.error('❌ Error fetching total students:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    const totalStudents = parseInt(totalResult[0]?.total) || 0;
+    console.log('📊 Total Active Students:', totalStudents);
+    
+    // ✅ STEP 2: Get present students for today
+    const presentSql = `
+      SELECT COUNT(DISTINCT student_id) as present
+      FROM student_attendance
+      WHERE school_id = ? 
+        AND date = CURDATE() 
+        AND attendance_status = 'present'
+    `;
+    
+    db.query(presentSql, [school_id], (err, presentResult) => {
+      if (err) {
+        console.error('❌ Error fetching present students:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      const presentStudents = parseInt(presentResult[0]?.present) || 0;
+      console.log('📊 Present Students Today:', presentStudents);
+      
+      // ✅ STEP 3: Get absent students
+      const absentSql = `
+        SELECT COUNT(DISTINCT student_id) as absent
+        FROM student_attendance
+        WHERE school_id = ? 
+          AND date = CURDATE() 
+          AND attendance_status = 'absent'
+      `;
+      
+      db.query(absentSql, [school_id], (err, absentResult) => {
+        if (err) {
+          console.error('❌ Error fetching absent students:', err);
+          // Continue with present and total only
+        }
+        
+        const absentStudents = parseInt(absentResult?.[0]?.absent) || 0;
+        
+        // ✅ STEP 4: Get late students
+        const lateSql = `
+          SELECT COUNT(DISTINCT student_id) as late
+          FROM student_attendance
+          WHERE school_id = ? 
+            AND date = CURDATE() 
+            AND attendance_status = 'late'
+        `;
+        
+        db.query(lateSql, [school_id], (err, lateResult) => {
+          if (err) {
+            console.error('❌ Error fetching late students:', err);
+          }
+          
+          const lateStudents = parseInt(lateResult?.[0]?.late) || 0;
+          
+          // ✅ STEP 5: Get half-day students
+          const halfDaySql = `
+            SELECT COUNT(DISTINCT student_id) as half_day
+            FROM student_attendance
+            WHERE school_id = ? 
+              AND date = CURDATE() 
+              AND attendance_status = 'half-day'
+          `;
+          
+          db.query(halfDaySql, [school_id], (err, halfDayResult) => {
+            if (err) {
+              console.error('❌ Error fetching half-day students:', err);
+            }
+            
+            const halfDayStudents = parseInt(halfDayResult?.[0]?.half_day) || 0;
+            
+            // ✅ STEP 6: Get students not marked
+            const notMarked = totalStudents - presentStudents - absentStudents - lateStudents - halfDayStudents;
+            
+            console.log('📊 Attendance Summary:');
+            console.log('  Total:', totalStudents);
+            console.log('  Present:', presentStudents);
+            console.log('  Absent:', absentStudents);
+            console.log('  Late:', lateStudents);
+            console.log('  Half-Day:', halfDayStudents);
+            console.log('  Not Marked:', notMarked);
+            
+            res.json({
+              success: true,
+              data: {
+                present: presentStudents,
+                total: totalStudents,
+                absent: absentStudents,
+                late: lateStudents,
+                half_day: halfDayStudents,
+                not_marked: notMarked,
+                date: new Date().toISOString().split('T')[0]
+              }
+            });
+          });
+        });
+      });
+    });
   });
 });
 
 // Get all fee payments
-app.get('/fee-payments', (req, res) => {
+app.get('/erp/fee-payments', (req, res) => {
   const sql = "SELECT * FROM fee_payments ORDER BY id DESC";
   db.query(sql, (err, result) => {
     if (err) return res.status(500).json({ success: false, error: err });
@@ -12542,9 +20030,17 @@ app.get('/fee-payments', (req, res) => {
 });
 
 
-// EVENT TYPE MASTER API
-app.get('/event-types', function (req, res) {
-  const sql = "SELECT * FROM master_event_type ORDER BY id DESC";
+
+// =========================
+// MASTER EVENT TYPE API - GLOBAL (No school_id filter)
+// =========================
+
+// GET all event types - NO school_id filter
+app.get('/erp/event-types', function (req, res) {
+  const sql = "SELECT * FROM master_event_type WHERE status = 'Active' ORDER BY id DESC";
+  
+  console.log('📊 Fetching all event types (global)');
+  
   db.query(sql, function (err, result) {
     if (err) {
       console.error('Error fetching event types:', err);
@@ -12554,13 +20050,19 @@ app.get('/event-types', function (req, res) {
         error: err.message
       });
     }
-    res.json({ success: true, data: result || [] });
+    console.log(`✅ Found ${result?.length || 0} event types`);
+    res.json({ 
+      success: true, 
+      data: result || [] 
+    });
   });
 });
 
-app.get('/event-types/:id', function (req, res) {
+// GET single event type - NO school_id filter
+app.get('/erp/event-types/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM master_event_type WHERE id = ?";
+  
   db.query(sql, [id], function (err, result) {
     if (err) {
       return res.status(500).json({
@@ -12569,9 +20071,188 @@ app.get('/event-types/:id', function (req, res) {
         error: err.message
       });
     }
-    res.json({ success: true, data: result[0] || null });
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Event type not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || null
+    });
   });
 });
+
+// POST - Create event type (school_id optional - can be NULL)
+app.post('/erp/event-types', async function (req, res) {
+  const {
+    school_id,
+    event_name,
+    status,
+    created_by
+  } = req.body;
+  
+  if (!event_name || !event_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Event name is required'
+    });
+  }
+  
+  try {
+    const event_type_id = await generateMasterId(db, 'master_event_type', 'EVT', 'event_type_id');
+    const currentDateTime = getCurrentDateTime();
+    
+    // ✅ school_id optional - agar nahi aaya toh NULL
+    const finalSchoolId = school_id || null;
+    
+    const sql = `
+      INSERT INTO master_event_type
+      (school_id, event_type_id, event_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(
+      sql,
+      [finalSchoolId, event_type_id, event_name.trim(), status || 'Active', currentDateTime, created_by || 'admin'],
+      function (err, result) {
+        if (err) {
+          console.error('Insert error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Insert failed',
+            error: err.message
+          });
+        }
+        
+        res.json({
+          success: true,
+          message: 'Event type added successfully',
+          data: {
+            id: result.insertId,
+            event_type_id: event_type_id
+          }
+        });
+      }
+    );
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// PUT - Update event type
+app.put('/erp/event-types/:id', function (req, res) {
+  const id = req.params.id;
+  const {
+    event_name,
+    status,
+    updated_by
+  } = req.body;
+  
+  if (!event_name || !event_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Event name is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE master_event_type
+    SET
+      event_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ?
+  `;
+  
+  db.query(
+    sql,
+    [event_name.trim(), status || 'Active', updated_by || 'admin', currentDateTime, id],
+    function (err, result) {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Event type not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Event type updated successfully',
+        data: result
+      });
+    }
+  );
+});
+
+// DELETE - Delete event type
+app.delete('/erp/event-types/:id', function (req, res) {
+  const id = req.params.id;
+  
+  // Check if this event type is used in event_master
+  const checkSql = "SELECT COUNT(*) as count FROM event_master WHERE event_type_id = ?";
+  db.query(checkSql, [id], function (err, checkResult) {
+    if (err) {
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking event type usage',
+        error: err.message
+      });
+    }
+    
+    if (checkResult && checkResult[0] && checkResult[0].count > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete: This event type is used by ${checkResult[0].count} event(s)`
+      });
+    }
+    
+    const deleteSql = "DELETE FROM master_event_type WHERE id = ?";
+    db.query(deleteSql, [id], function (err, result) {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Delete failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Event type not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Event type deleted successfully',
+        data: result
+      });
+    });
+  });
+});
+
+console.log('✅ Event Type Master APIs (Global) loaded successfully');
 
 // =============================================
 // EVENT MANAGEMENT APIS
@@ -12627,18 +20308,33 @@ const generateEventRegistrationId = async (db) => {
 // =============================================
 // GET ALL EVENTS (FIXED)
 // =============================================
-app.get('/api/events', (req, res) => {
-  console.log('Fetching all events...');
+// =============================================
+// GET ALL EVENTS - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// GET ALL EVENTS - WITH SCHOOL ID
+// =============================================
+app.get('/erp/events', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching events for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
   const sql = `
     SELECT e.*, et.event_name as event_type_name 
     FROM event_master e
     LEFT JOIN master_event_type et ON e.event_type_id = et.event_type_id
-    WHERE e.status = 'Active' 
+    WHERE e.status = 'Active' AND e.school_id = ?
     ORDER BY e.id DESC
   `;
   
-  db.query(sql, (err, result) => {
+  db.query(sql, [school_id], (err, result) => {
     if (err) {
       console.error('Error fetching events:', err);
       return res.status(500).json({ 
@@ -12649,7 +20345,6 @@ app.get('/api/events', (req, res) => {
     }
     
     console.log('Events found:', result?.length || 0);
-    
     res.json({ 
       success: true, 
       data: result || [] 
@@ -12658,10 +20353,10 @@ app.get('/api/events', (req, res) => {
 });
 // =============================================
 // EVENT IMAGE UPLOAD CONFIGURATION
-// =============================================
+// ✅ NEW CODE - EVENT IMAGE STORAGE (FIXED)
 const eventImageStorage = multer.diskStorage({
   destination: function (req, file, cb) {
-    const eventImageDir = path.join(__dirname, 'uploads', 'events');
+    const eventImageDir = path.join(__dirname, 'app', 'uploads', 'events');
     if (!fs.existsSync(eventImageDir)) {
       fs.mkdirSync(eventImageDir, { recursive: true });
     }
@@ -12670,7 +20365,7 @@ const eventImageStorage = multer.diskStorage({
   filename: function (req, file, cb) {
     const timestamp = Date.now();
     const ext = path.extname(file.originalname);
-    const uniqueName = `event_img_${timestamp}${ext}`;
+    const uniqueName = `event_${timestamp}${ext}`;
     cb(null, uniqueName);
   }
 });
@@ -12687,44 +20382,40 @@ const eventUpload = multer({
     }
   }
 });
-
 // =============================================
 // CREATE EVENT (WITH IMAGE UPLOAD)
-// =============================================
-app.post('/api/events', eventUpload.single('event_image'), async (req, res) => {
+// ✅ COMPLETE CREATE EVENT - FIXED
+app.post('/erp/events', eventUpload.single('event_image'), async (req, res) => {
   console.log('📥 Request body:', req.body);
   console.log('📸 Uploaded file:', req.file);
   
-  let event_name, event_type_id, description, venue, start_date, end_date,
-      start_time, end_time, organizer, coordinator, contact, total_seats,
-      fee, event_status, featured, created_by;
-  
-  // Multer parses form data, req.body will have all fields
-  if (req.body) {
-    event_name = req.body.event_name;
-    event_type_id = req.body.event_type_id;
-    description = req.body.description;
-    venue = req.body.venue;
-    start_date = req.body.start_date;
-    end_date = req.body.end_date;
-    start_time = req.body.start_time;
-    end_time = req.body.end_time;
-    organizer = req.body.organizer;
-    coordinator = req.body.coordinator;
-    contact = req.body.contact;
-    total_seats = req.body.total_seats;
-    fee = req.body.fee;
-    event_status = req.body.event_status;
-    featured = req.body.featured;
-    created_by = req.body.created_by;
-  }
+  const {
+    event_name, event_type_id, description, venue, start_date, end_date,
+    start_time, end_time, organizer, coordinator, contact, total_seats,
+    fee, event_status, featured, created_by, school_id
+  } = req.body;
   
   const currentDateTime = getCurrentDateTime();
   let image_url = null;
   
+  // ✅ HANDLE IMAGE UPLOAD - FIXED PATH
   if (req.file) {
-    image_url = `/uploads/events/${req.file.filename}`;
-    console.log('Image uploaded:', image_url);
+    const eventImageDir = path.join(__dirname, 'app', 'uploads', 'events');
+    if (!fs.existsSync(eventImageDir)) {
+      fs.mkdirSync(eventImageDir, { recursive: true });
+    }
+    
+    const timestamp = Date.now();
+    const ext = path.extname(req.file.originalname);
+    const uniqueName = `event_${timestamp}${ext}`;
+    const targetPath = path.join(eventImageDir, uniqueName);
+    
+    if (req.file.path && fs.existsSync(req.file.path)) {
+      fs.renameSync(req.file.path, targetPath);
+      // ✅ FIXED: /app/uploads/events/
+      image_url = `/app/uploads/events/${uniqueName}`;
+      console.log('✅ Image uploaded:', image_url);
+    }
   }
   
   if (!event_name) {
@@ -12732,6 +20423,9 @@ app.post('/api/events', eventUpload.single('event_image'), async (req, res) => {
   }
   if (!event_type_id) {
     return res.status(400).json({ success: false, message: 'Event type is required' });
+  }
+  if (!school_id) {
+    return res.status(400).json({ success: false, message: 'School ID is required' });
   }
   
   try {
@@ -12747,17 +20441,41 @@ app.post('/api/events', eventUpload.single('event_image'), async (req, res) => {
     `;
     
     db.query(sql, [
-      event_id, '1', event_name, event_type_id, description || '', venue || '',
-      start_date || '', end_date || '', start_time || '', end_time || '',
-      organizer || '', coordinator || '', contact || '', total_seats || '0',
-      fee || '0', event_status || 'Upcoming', featured || 'No', image_url,
-      'Active', currentDateTime, created_by || 'admin'
+      event_id, 
+      school_id,  
+      event_name, 
+      event_type_id, 
+      description || '', 
+      venue || '',
+      start_date || '', 
+      end_date || '', 
+      start_time || '', 
+      end_time || '',
+      organizer || '', 
+      coordinator || '', 
+      contact || '', 
+      total_seats || '0',
+      fee || '0', 
+      event_status || 'Upcoming', 
+      featured || 'No', 
+      image_url,
+      'Active', 
+      currentDateTime, 
+      created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
-      res.json({ success: true, message: 'Event created successfully', data: { id: result.insertId, event_id, image_url } });
+      res.json({ 
+        success: true, 
+        message: 'Event created successfully', 
+        data: { 
+          id: result.insertId, 
+          event_id, 
+          image_url: image_url 
+        } 
+      });
     });
   } catch (error) {
     console.error('Server error:', error);
@@ -12767,88 +20485,233 @@ app.post('/api/events', eventUpload.single('event_image'), async (req, res) => {
 
 // =============================================
 // UPDATE EVENT (WITH IMAGE UPLOAD)
-// =============================================
-app.put('/api/events/:event_id', eventUpload.single('event_image'), (req, res) => {
+// ✅ COMPLETE UPDATE EVENT - FIXED
+app.put('/erp/events/:event_id', eventUpload.single('event_image'), (req, res) => {
   const { event_id } = req.params;
+  const { school_id } = req.query;
   
-  let event_name, event_type_id, description, venue, start_date, end_date,
-      start_time, end_time, organizer, coordinator, contact, total_seats,
-      fee, event_status, featured, status, updated_by, existing_image;
+  console.log('📝 Updating event:', { event_id, school_id });
+  console.log('📥 Request body:', req.body);
+  console.log('📸 File:', req.file);
   
-  if (req.body) {
-    event_name = req.body.event_name;
-    event_type_id = req.body.event_type_id;
-    description = req.body.description;
-    venue = req.body.venue;
-    start_date = req.body.start_date;
-    end_date = req.body.end_date;
-    start_time = req.body.start_time;
-    end_time = req.body.end_time;
-    organizer = req.body.organizer;
-    coordinator = req.body.coordinator;
-    contact = req.body.contact;
-    total_seats = req.body.total_seats;
-    fee = req.body.fee;
-    event_status = req.body.event_status;
-    featured = req.body.featured;
-    status = req.body.status;
-    updated_by = req.body.updated_by;
-    existing_image = req.body.existing_image;
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
   }
   
-  const currentDateTime = getCurrentDateTime();
-  let image_url = existing_image || null;
-  
-  if (req.file) {
-    image_url = `/uploads/events/${req.file.filename}`;
-    console.log('New image uploaded:', image_url);
-    
-    if (existing_image && existing_image !== image_url) {
-      const oldImagePath = path.join(__dirname, existing_image);
-      if (fs.existsSync(oldImagePath)) {
-        fs.unlinkSync(oldImagePath);
-        console.log('Old image deleted:', oldImagePath);
-      }
-    }
-  }
-  
-  const sql = `
-    UPDATE event_master 
-    SET event_name = ?, event_type_id = ?, description = ?, venue = ?,
-        start_date = ?, end_date = ?, start_time = ?, end_time = ?,
-        organizer = ?, coordinator = ?, contact = ?, total_seats = ?,
-        fee = ?, event_status = ?, featured = ?, image_url = ?,
-        status = ?, updated_at = ?, updated_by = ?
-    WHERE event_id = ?
-  `;
-  
-  db.query(sql, [
-    event_name, event_type_id, description, venue,
-    start_date, end_date, start_time, end_time,
-    organizer, coordinator, contact, total_seats,
-    fee, event_status, featured, image_url,
-    status || 'Active', currentDateTime, updated_by || 'admin', event_id
-  ], (err, result) => {
+  const checkSql = "SELECT id, image_url, school_id FROM event_master WHERE event_id = ? AND school_id = ?";
+  db.query(checkSql, [event_id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Update error:', err);
+      console.error('❌ Check error:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
-    res.json({ success: true, message: 'Event updated successfully', data: { image_url } });
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
+    }
+    
+    const existingEvent = checkResult[0];
+    
+    const {
+      event_name, event_type_id, description, venue, start_date, end_date,
+      start_time, end_time, organizer, coordinator, contact, total_seats,
+      fee, event_status, featured, status, updated_by, existing_image
+    } = req.body;
+    
+    const currentDateTime = getCurrentDateTime();
+    let image_url = existing_image || null;
+    
+    // ✅ HANDLE IMAGE UPLOAD - FIXED PATH
+    if (req.file) {
+      const eventImageDir = path.join(__dirname, 'app', 'uploads', 'events');
+      if (!fs.existsSync(eventImageDir)) {
+        fs.mkdirSync(eventImageDir, { recursive: true });
+      }
+      
+      const timestamp = Date.now();
+      const ext = path.extname(req.file.originalname);
+      const uniqueName = `event_${timestamp}${ext}`;
+      const targetPath = path.join(eventImageDir, uniqueName);
+      
+      if (req.file.path && fs.existsSync(req.file.path)) {
+        fs.renameSync(req.file.path, targetPath);
+        // ✅ FIXED: /app/uploads/events/
+        image_url = `/app/uploads/events/${uniqueName}`;
+        console.log('✅ New image uploaded:', image_url);
+        
+        // ✅ Delete old image
+        if (existing_image && existing_image !== image_url) {
+          const oldImagePath = path.join(__dirname, existing_image);
+          if (fs.existsSync(oldImagePath)) {
+            fs.unlinkSync(oldImagePath);
+            console.log('🗑️ Old image deleted:', oldImagePath);
+          }
+        }
+      }
+    }
+    
+    const sql = `
+      UPDATE event_master 
+      SET event_name = ?, event_type_id = ?, description = ?, venue = ?,
+          start_date = ?, end_date = ?, start_time = ?, end_time = ?,
+          organizer = ?, coordinator = ?, contact = ?, total_seats = ?,
+          fee = ?, event_status = ?, featured = ?, image_url = ?,
+          status = ?, updated_at = ?, updated_by = ?
+      WHERE event_id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      event_name, event_type_id, description, venue,
+      start_date, end_date, start_time, end_time,
+      organizer, coordinator, contact, total_seats,
+      fee, event_status, featured, image_url,
+      status || 'Active', currentDateTime, updated_by || 'admin',
+      event_id, school_id
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({ 
+          success: false, 
+          message: 'Event not found or you do not have permission' 
+        });
+      }
+      
+      console.log('✅ Event updated successfully:', event_id);
+      res.json({ 
+        success: true, 
+        message: 'Event updated successfully', 
+        data: { 
+          image_url: image_url 
+        } 
+      });
+    });
   });
 });
 
 // 5. DELETE EVENT
-app.delete('/api/events/:event_id', (req, res) => {
+// =============================================
+// ✅ DELETE EVENT - COMPLETE FIXED CODE
+app.delete('/erp/events/:event_id', (req, res) => {
   const { event_id } = req.params;
+  const { school_id } = req.query;
   const currentDateTime = getCurrentDateTime();
-  db.query("UPDATE event_master SET status = 'Inactive', updated_at = ? WHERE event_id = ?", [currentDateTime, event_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Event deleted successfully' });
+  
+  console.log('🗑️ Deleting event:', { event_id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if event exists and belongs to this school
+  const checkSql = "SELECT id, image_url FROM event_master WHERE event_id = ? AND school_id = ?";
+  db.query(checkSql, [event_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
+    }
+    
+    // ✅ Delete event image if exists
+    if (checkResult[0].image_url) {
+      const imagePath = path.join(__dirname, checkResult[0].image_url);
+      console.log('🗑️ Looking for image:', imagePath);
+      
+      if (fs.existsSync(imagePath)) {
+        fs.unlinkSync(imagePath);
+        console.log('🗑️ Event image deleted successfully:', imagePath);
+      } else {
+        console.log('⚠️ Image file not found:', imagePath);
+      }
+    }
+    
+    // ✅ Soft delete event with school_id in WHERE
+    const sql = "UPDATE event_master SET status = 'Inactive', updated_at = ? WHERE event_id = ? AND school_id = ?";
+    
+    db.query(sql, [currentDateTime, event_id, school_id], (err, result) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      console.log('✅ Event deleted successfully:', event_id);
+      res.json({ 
+        success: true, 
+        message: 'Event deleted successfully' 
+      });
+    });
+  });
+});
+
+// =============================================
+// DELETE ALL REGISTRATIONS FOR AN EVENT (CLEANUP)
+// =============================================
+app.delete('/erp/events/:event_id/registrations/all', (req, res) => {
+  const { event_id } = req.params;
+  const { school_id } = req.query;
+  const currentDateTime = getCurrentDateTime();
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // Check if event belongs to this school
+  const checkSql = "SELECT id FROM event_master WHERE event_id = ? AND school_id = ?";
+  db.query(checkSql, [event_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
+    }
+    
+    // ✅ Soft delete all registrations for this event
+    const sql = "UPDATE event_registrations SET status = 'Inactive', updated_at = ? WHERE event_id = ?";
+    db.query(sql, [currentDateTime, event_id], (err) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ 
+        success: true, 
+        message: 'All registrations deleted successfully' 
+      });
+    });
   });
 });
 
 // 6. ADD AGENDA ITEM
-app.post('/api/events/agenda', async (req, res) => {
+app.post('/erp/events/agenda', async (req, res) => {
   const { event_id, agenda_time, activity, venue, created_by } = req.body;
   const currentDateTime = getCurrentDateTime();
   if (!event_id || !agenda_time || !activity) return res.status(400).json({ success: false, message: 'Event ID, time and activity are required' });
@@ -12865,7 +20728,7 @@ app.post('/api/events/agenda', async (req, res) => {
 });
 
 // 7. DELETE AGENDA ITEM
-app.delete('/api/events/agenda/:agenda_id', (req, res) => {
+app.delete('/erp/events/agenda/:agenda_id', (req, res) => {
   const { agenda_id } = req.params;
   const currentDateTime = getCurrentDateTime();
   db.query("UPDATE event_agenda SET status = 'Inactive', updated_at = ? WHERE agenda_id = ?", [currentDateTime, agenda_id], (err) => {
@@ -12875,154 +20738,451 @@ app.delete('/api/events/agenda/:agenda_id', (req, res) => {
 });
 
 // 8. GET REGISTRATIONS FOR EVENT
-app.get('/api/events/:event_id/registrations', (req, res) => {
-  const { event_id } = req.params;
-  const sql = `SELECT er.*, sr.student_name, sd.class_roll_number as roll_no, cm.class_name, sm.section_name, sess.session_name FROM event_registrations er LEFT JOIN student_registration sr ON er.student_id = sr.student_id LEFT JOIN student_details sd ON er.student_id = sd.student_id LEFT JOIN class_master cm ON er.class_id = cm.class_id LEFT JOIN section_master sm ON er.section_id = sm.section_id LEFT JOIN master_session sess ON er.session_id = sess.session_id WHERE er.event_id = ? AND er.status = 'Active' ORDER BY er.id DESC`;
-  db.query(sql, [event_id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result || [] });
-  });
-});
 
-// 9. ADD REGISTRATION
-app.post('/api/events/register', async (req, res) => {
-  const { event_id, student_id, class_id, section_id, session_id, payment_status, created_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
+app.get('/erp/events/:event_id/registrations', (req, res) => {
+  const { event_id } = req.params;
+  const { school_id } = req.query;
   
-  if (!event_id || !student_id || !class_id || !section_id || !session_id) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'Event ID, Student ID, Class, Section and Session are required' 
+  console.log('📊 Fetching registrations:', { event_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
     });
   }
   
-  // Check for duplicate registration
-  const checkDuplicateSql = "SELECT id FROM event_registrations WHERE event_id = ? AND student_id = ? AND status = 'Active'";
+  // ✅ Check if event belongs to this school
+  const checkSql = "SELECT id FROM event_master WHERE event_id = ? AND school_id = ?";
+  db.query(checkSql, [event_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
+    }
+    
+    // ✅ INNER JOIN - Only shows records where all related data exists
+    const sql = `
+      SELECT 
+        er.id,
+        er.school_id,
+        er.event_registration_id,
+        er.event_id,
+        er.session_id,
+        er.section_id,
+        er.student_id,
+        er.class_id,
+        er.mobile,
+        er.registration_date,
+        er.payment_status,
+        er.registration_status,
+        er.qr_code,
+        er.receipt_number,
+        er.status,
+        er.created_at,
+        er.created_by,
+        er.updated_at,
+        er.updated_by,
+        sr.student_name,
+        spd.father_name,
+        spd.mother_name,
+        sd.class_roll_number as roll_no,
+        cm.class_name,
+        sm.section_name,
+        sess.session_name
+      FROM event_registrations er
+      INNER JOIN student_registration sr ON er.student_id = sr.student_id AND er.school_id = sr.school_id
+      INNER JOIN student_details sd ON er.student_id = sd.student_id AND er.class_id = sd.class_id AND er.school_id = sd.school_id
+      INNER JOIN class_master cm ON er.class_id = cm.class_id
+      INNER JOIN section_master sm ON er.section_id = sm.section_id
+      INNER JOIN master_session sess ON er.session_id = sess.session_id
+      LEFT JOIN student_parent_details spd ON er.student_id = spd.student_id AND er.school_id = spd.school_id
+      WHERE er.event_id = ? 
+        AND er.status = 'Active'
+        AND sr.status = 'Active'
+      ORDER BY er.id DESC
+    `;
+    
+    db.query(sql, [event_id], (err, result) => {
+      if (err) {
+        console.error('❌ Error fetching registrations:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      console.log(`✅ Found ${result?.length || 0} registrations`);
+      res.json({ success: true, data: result || [] });
+    });
+  });
+});
+
+// =============================================
+// COMPLETE FIXED: REGISTER EVENT
+// =============================================
+// =============================================
+// ✅ REGISTER EVENT - WITH INNER JOIN VALIDATION
+// =============================================
+app.post('/erp/events/register', async (req, res) => {
+  const { 
+    event_id, student_id, class_id, section_id, session_id, 
+    payment_status, created_by, school_id 
+  } = req.body;
   
-  db.query(checkDuplicateSql, [event_id, student_id], async (err, duplicateResult) => {
+  const currentDateTime = getCurrentDateTime();
+  
+  console.log('=========================================');
+  console.log('📝 REGISTRATION REQUEST');
+  console.log('=========================================');
+  console.log('  event_id:', event_id);
+  console.log('  student_id:', student_id);
+  console.log('  class_id:', class_id);
+  console.log('  section_id:', section_id);
+  console.log('  session_id:', session_id);
+  console.log('  school_id:', school_id);
+  console.log('=========================================');
+  
+  // ✅ VALIDATION
+  if (!school_id) {
+    return res.status(400).json({ success: false, message: 'School ID is required' });
+  }
+  if (!event_id) {
+    return res.status(400).json({ success: false, message: 'Event ID is required' });
+  }
+  if (!student_id) {
+    return res.status(400).json({ success: false, message: 'Student ID is required' });
+  }
+  if (!class_id) {
+    return res.status(400).json({ success: false, message: 'Class ID is required' });
+  }
+  if (!section_id) {
+    return res.status(400).json({ success: false, message: 'Section ID is required' });
+  }
+  if (!session_id) {
+    return res.status(400).json({ success: false, message: 'Session ID is required' });
+  }
+  
+  try {
+    // ✅ STEP 1: Check event with INNER JOIN
+    const eventResult = await new Promise((resolve, reject) => {
+      const eventSql = `
+        SELECT 
+          em.id, 
+          em.fee,
+          em.event_name,
+          em.school_id
+        FROM event_master em
+        INNER JOIN school_registration sr ON em.school_id = sr.school_id
+        WHERE em.event_id = ? 
+          AND em.school_id = ? 
+          AND em.status = 'Active'
+      `;
+      db.query(eventSql, [event_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    if (!eventResult || eventResult.length === 0) {
+      console.log('❌ Event not found');
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
+    }
+    
+    console.log('✅ Event found:', eventResult[0].event_name);
+    
+    // ✅ STEP 2: Check student with INNER JOIN (student + student_details)
+    const studentResult = await new Promise((resolve, reject) => {
+      const studentSql = `
+        SELECT 
+          sr.student_id,
+          sr.student_name,
+          sr.mobile_number,
+          sr.status as student_status,
+          sd.class_id,
+          sd.section_id,
+          sd.session_id,
+          sd.class_roll_number
+        FROM student_registration sr
+        INNER JOIN student_details sd ON sr.student_id = sd.student_id 
+          AND sr.school_id = sd.school_id
+        WHERE sr.student_id = ? 
+          AND sr.school_id = ?
+          AND sr.status = 'Active'
+          AND sd.status = 'Active'
+      `;
+      db.query(studentSql, [student_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    if (!studentResult || studentResult.length === 0) {
+      console.log('❌ Student not found or incomplete data');
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Student not found or student details incomplete' 
+      });
+    }
+    
+    const student = studentResult[0];
+    console.log('✅ Student found:', student.student_name);
+    console.log('  Student class_id:', student.class_id);
+    console.log('  Student section_id:', student.section_id);
+    console.log('  Student session_id:', student.session_id);
+    
+    // ✅ STEP 3: Validate class/section/session with INNER JOIN
+    const validationResult = await new Promise((resolve, reject) => {
+      const validationSql = `
+        SELECT 
+          cm.class_id,
+          cm.class_name,
+          sm.section_id,
+          sm.section_name,
+          sess.session_id,
+          sess.session_name
+        FROM class_master cm
+        INNER JOIN section_master sm ON cm.class_id = ?
+          AND sm.section_id = ?
+        INNER JOIN master_session sess ON sess.session_id = ?
+        WHERE cm.class_id = ?
+          AND sm.section_id = ?
+          AND sess.session_id = ?
+          AND cm.status = 'Active'
+          AND sm.status = 'Active'
+          AND sess.status = 'Active'
+      `;
+      db.query(validationSql, [
+        class_id, section_id, session_id,
+        class_id, section_id, session_id
+      ], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    if (!validationResult || validationResult.length === 0) {
+      console.log('❌ Invalid class/section/session combination');
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Invalid class, section or session. Please check again.' 
+      });
+    }
+    
+    console.log('✅ Class/Section/Session validated');
+    
+    // ✅ STEP 4: Check duplicate registration
+    const duplicateResult = await new Promise((resolve, reject) => {
+      const dupSql = `
+        SELECT er.id 
+        FROM event_registrations er
+        INNER JOIN student_registration sr ON er.student_id = sr.student_id
+        WHERE er.event_id = ? 
+          AND er.student_id = ? 
+          AND er.status = 'Active'
+      `;
+      db.query(dupSql, [event_id, student_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    if (duplicateResult && duplicateResult.length > 0) {
+      console.log('⚠️ Student already registered');
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Student is already registered for this event',
+        already_registered: true
+      });
+    }
+    
+    // ✅ STEP 5: Generate IDs
+    const event_registration_id = `EREG${Date.now()}`;
+    const qr_code = `${event_id}-${student_id}-${Date.now()}`;
+    const registration_date = currentDateTime.split(' ')[0];
+    const registration_status = payment_status === 'Paid' ? 'Confirmed' : 'Pending';
+    const mobile = student.mobile_number || '';
+    
+    console.log('📝 Generated:');
+    console.log('  event_registration_id:', event_registration_id);
+    console.log('  qr_code:', qr_code);
+    
+    // ✅ STEP 6: Insert into event_registrations
+    const insertSql = `
+      INSERT INTO event_registrations 
+      (event_registration_id, event_id, school_id, student_id, class_id, section_id, 
+       session_id, mobile, registration_date, payment_status, registration_status, 
+       qr_code, receipt_number, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+    
+    const insertResult = await new Promise((resolve, reject) => {
+      db.query(insertSql, [
+        event_registration_id, 
+        event_id, 
+        school_id, 
+        student_id, 
+        class_id, 
+        section_id,
+        session_id, 
+        mobile, 
+        registration_date, 
+        payment_status || 'Pending',
+        registration_status, 
+        qr_code, 
+        null,
+        'Active', 
+        currentDateTime, 
+        created_by || 'admin'
+      ], (err, result) => {
+        if (err) {
+          console.error('❌ Insert error:', err);
+          reject(err);
+        } else {
+          console.log('✅ Insert success! ID:', result.insertId);
+          resolve(result);
+        }
+      });
+    });
+    
+    console.log('=========================================');
+    console.log('✅ REGISTRATION SUCCESSFUL');
+    console.log('=========================================');
+    
+    res.json({ 
+      success: true, 
+      message: 'Student registered successfully!', 
+      data: { 
+        id: insertResult.insertId, 
+        event_registration_id,
+        qr_code,
+        student_name: student.student_name,
+        class_name: validationResult[0].class_name,
+        section_name: validationResult[0].section_name,
+        session_name: validationResult[0].session_name
+      } 
+    });
+    
+  } catch (error) {
+    console.error('❌ Server error:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Server error: ' + error.message,
+      error: error.message 
+    });
+  }
+});
+
+// 9. ADD REGISTRATION
+
+// =============================================
+// UPDATE REGISTRATION - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/events/registrations/:event_registration_id', (req, res) => {
+  const { event_registration_id } = req.params;
+  const { payment_status, registration_status, updated_by, school_id } = req.body;
+  const currentDateTime = getCurrentDateTime();
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // Check if registration exists and belongs to this school
+  const checkSql = `
+    SELECT er.id, e.school_id 
+    FROM event_registrations er
+    JOIN event_master e ON er.event_id = e.event_id
+    WHERE er.event_registration_id = ? AND e.school_id = ?
+  `;
+  
+  db.query(checkSql, [event_registration_id, school_id], (err, checkResult) => {
     if (err) {
       return res.status(500).json({ success: false, error: err.message });
     }
-    
-    if (duplicateResult && duplicateResult.length > 0) {
-      return res.status(400).json({ 
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
         success: false, 
-        message: 'Student already registered for this event' 
+        message: 'Registration not found for this school' 
       });
     }
     
-    try {
-      const event_registration_id = await generateEventRegistrationId(db);
-      const qr_code = `${event_id}-${student_id}-${Date.now()}`;
-      
-      // Generate receipt number if payment_status is 'Paid'
-      let receipt_number = null;
-      if (payment_status === 'Paid') {
-        receipt_number = await generateEventReceiptNumber(db);
+    const sql = `
+      UPDATE event_registrations 
+      SET payment_status = ?, registration_status = ?, updated_at = ?, updated_by = ? 
+      WHERE event_registration_id = ?
+    `;
+    
+    db.query(sql, [
+      payment_status, 
+      registration_status || (payment_status === 'Paid' ? 'Confirmed' : 'Pending'), 
+      currentDateTime, 
+      updated_by || 'admin', 
+      event_registration_id
+    ], (err) => {
+      if (err) {
+        return res.status(500).json({ success: false, error: err.message });
       }
-      
-      const registration_status = payment_status === 'Paid' ? 'Confirmed' : 'Pending';
-      const registration_date = currentDateTime.split(' ')[0];
-      
-      // Get student details
-      const studentSql = "SELECT student_name, mobile_number FROM student_registration WHERE student_id = ?";
-      
-      db.query(studentSql, [student_id], (err, studentResult) => {
-        if (err) {
-          return res.status(500).json({ success: false, error: err.message });
-        }
-        
-        const studentName = studentResult?.[0]?.student_name || '';
-        const mobile = studentResult?.[0]?.mobile_number || '';
-        
-        const sql = `
-          INSERT INTO event_registrations 
-          (event_registration_id, event_id, school_id, student_id, class_id, section_id, 
-           session_id, mobile, registration_date, payment_status, registration_status, 
-           qr_code, receipt_number, status, created_at, created_by) 
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `;
-        
-        db.query(sql, [
-          event_registration_id, event_id, '1', student_id, class_id, section_id, 
-          session_id, mobile, registration_date, payment_status || 'Pending', 
-          registration_status, qr_code, receipt_number, 'Active', 
-          currentDateTime, created_by || 'admin'
-        ], (err, result) => {
-          if (err) {
-            console.error('Insert error:', err);
-            return res.status(500).json({ success: false, error: err.message });
-          }
-          
-          // If payment_status is 'Paid', also create payment record
-          if (payment_status === 'Paid') {
-            // Get event fee
-            db.query("SELECT fee FROM event_master WHERE event_id = ?", [event_id], (err, eventResult) => {
-              if (!err && eventResult && eventResult.length > 0) {
-                const eventFee = eventResult[0].fee;
-                
-                // Create payment record
-                const payment_id = `EPAY${Date.now()}`;
-                const insertPaymentSql = `
-                  INSERT INTO event_payments 
-                  (payment_id, event_id, student_id, class_id, section_id, session_id, 
-                   registration_id, amount, payment_mode, receipt_number, payment_date, 
-                   payment_status, status, created_at, created_by) 
-                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                `;
-                
-                db.query(insertPaymentSql, [
-                  payment_id, event_id, student_id, class_id, section_id, session_id,
-                  event_registration_id, eventFee, 'cash', receipt_number,
-                  registration_date, 'Paid', 'Active', currentDateTime, created_by || 'admin'
-                ], (err) => {
-                  if (err) console.error('Error creating payment record:', err);
-                });
-              }
-            });
-          }
-          
-          res.json({ 
-            success: true, 
-            message: 'Registration successful', 
-            data: { 
-              id: result.insertId, 
-              event_registration_id, 
-              qr_code,
-              receipt_number: receipt_number
-            } 
-          });
-        });
-      });
-    } catch (error) {
-      console.error('Server error:', error);
-      res.status(500).json({ success: false, error: error.message });
-    }
-  });
-});
-// 10. UPDATE REGISTRATION
-app.put('/api/events/registrations/:event_registration_id', (req, res) => {
-  const { event_registration_id } = req.params;
-  const { payment_status, registration_status, updated_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
-  db.query("UPDATE event_registrations SET payment_status = ?, registration_status = ?, updated_at = ?, updated_by = ? WHERE event_registration_id = ?", [payment_status, registration_status, currentDateTime, updated_by || 'admin', event_registration_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Registration updated successfully' });
+      res.json({ success: true, message: 'Registration updated successfully' });
+    });
   });
 });
 
 // 11. DELETE REGISTRATION
-app.delete('/api/events/registrations/:event_registration_id', (req, res) => {
+// =============================================
+// DELETE REGISTRATION - FIXED
+// =============================================
+app.delete('/erp/events/registrations/:event_registration_id', (req, res) => {
   const { event_registration_id } = req.params;
+  const { school_id } = req.query;
   const currentDateTime = getCurrentDateTime();
-  db.query("UPDATE event_registrations SET status = 'Inactive', updated_at = ? WHERE event_registration_id = ?", [currentDateTime, event_registration_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Registration deleted successfully' });
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if registration exists and belongs to this school via event_master
+  const checkSql = `
+    SELECT er.id, em.school_id 
+    FROM event_registrations er
+    INNER JOIN event_master em ON er.event_id = em.event_id
+    WHERE er.event_registration_id = ? AND em.school_id = ?
+  `;
+  
+  db.query(checkSql, [event_registration_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Registration not found for this school' 
+      });
+    }
+    
+    const sql = "UPDATE event_registrations SET status = 'Inactive', updated_at = ? WHERE event_registration_id = ?";
+    db.query(sql, [currentDateTime, event_registration_id], (err) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ success: true, message: 'Registration deleted successfully' });
+    });
   });
 });
 
 // 12. GET DASHBOARD STATS
-app.get('/api/events/stats', (req, res) => {
+app.get('/erp/events/stats', (req, res) => {
   const sql = `SELECT COUNT(*) as total_events, SUM(CASE WHEN event_status = 'Upcoming' THEN 1 ELSE 0 END) as upcoming, SUM(CASE WHEN event_status = 'Ongoing' THEN 1 ELSE 0 END) as ongoing, SUM(CASE WHEN event_status = 'Completed' THEN 1 ELSE 0 END) as completed, (SELECT COUNT(*) FROM event_registrations WHERE status = 'Active') as total_registrations FROM event_master WHERE status = 'Active'`;
   db.query(sql, (err, result) => {
     if (err) return res.status(500).json({ success: false, error: err.message });
@@ -13065,7 +21225,7 @@ const generateEventReceiptNumber = async (db) => {
 };
 
 // GET EVENT FEE DETAILS
-app.get('/api/events/:event_id/fee-details', (req, res) => {
+app.get('/erp/events/:event_id/fee-details', (req, res) => {
   const { event_id } = req.params;
   db.query("SELECT event_id, event_name, fee, total_seats FROM event_master WHERE event_id = ? AND status = 'Active'", [event_id], (err, result) => {
     if (err) return res.status(500).json({ success: false, error: err.message });
@@ -13075,23 +21235,145 @@ app.get('/api/events/:event_id/fee-details', (req, res) => {
 });
 
 // GET ALL PAYMENTS FOR AN EVENT
-app.get('/api/events/:event_id/payments', (req, res) => {
+// =============================================
+// =============================================
+// GET PAYMENTS - FIXED (Remove school_id)
+// =============================================
+// =============================================
+// GET PAYMENTS - FIXED (Remove school_id)
+// =============================================
+app.get('/erp/events/:event_id/payments', (req, res) => {
   const { event_id } = req.params;
-  const sql = `SELECT ep.*, sr.student_name, cm.class_name, sm.section_name FROM event_payments ep LEFT JOIN student_registration sr ON ep.student_id = sr.student_id LEFT JOIN class_master cm ON ep.class_id = cm.class_id LEFT JOIN section_master sm ON ep.section_id = sm.section_id WHERE ep.event_id = ? AND ep.status = 'Active' ORDER BY ep.id DESC`;
-  db.query(sql, [event_id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result || [] });
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching payments:', { event_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if event belongs to this school
+  const checkSql = "SELECT id FROM event_master WHERE event_id = ? AND school_id = ?";
+  db.query(checkSql, [event_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
+    }
+    
+    // ✅ FIXED: Remove ep.school_id from WHERE
+    const sql = `
+      SELECT 
+        ep.*, 
+        sr.student_name,
+        spd.father_name,
+        spd.mother_name,
+        cm.class_name, 
+        sm.section_name,
+        sess.session_name
+      FROM event_payments ep 
+      LEFT JOIN student_registration sr ON ep.student_id = sr.student_id
+      LEFT JOIN student_parent_details spd ON ep.student_id = spd.student_id
+      LEFT JOIN class_master cm ON ep.class_id = cm.class_id 
+      LEFT JOIN section_master sm ON ep.section_id = sm.section_id
+      LEFT JOIN master_session sess ON ep.session_id = sess.session_id
+      WHERE ep.event_id = ? AND ep.status = 'Active'
+      ORDER BY ep.id DESC
+    `;
+    
+    db.query(sql, [event_id], (err, result) => {
+      if (err) {
+        console.error('Error fetching payments:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      console.log(`Found ${result?.length || 0} payments`);
+      res.json({ success: true, data: result || [] });
+    });
   });
 });
 
 // GET SINGLE PAYMENT BY RECEIPT NUMBER
-app.get('/api/event-payments/receipt/:receipt_number', (req, res) => {
+// =============================================
+// GET RECEIPT - FIXED
+// =============================================
+app.get('/erp/event-payments/receipt/:receipt_number', (req, res) => {
   const { receipt_number } = req.params;
-  const sql = `SELECT ep.*, sr.student_name, sr.father_name, sr.mobile_number, cm.class_name, sm.section_name, sess.session_name, em.event_name, em.fee as event_fee, sch.school_name, sch.address as school_address, sch.mobile as school_phone, sch.email as school_email, sch.school_logo_url FROM event_payments ep LEFT JOIN student_registration sr ON ep.student_id = sr.student_id LEFT JOIN class_master cm ON ep.class_id = cm.class_id LEFT JOIN section_master sm ON ep.section_id = sm.section_id LEFT JOIN master_session sess ON ep.session_id = sess.session_id LEFT JOIN event_master em ON ep.event_id = em.event_id LEFT JOIN school_registration sch ON sch.id = 1 WHERE ep.receipt_number = ? AND ep.status = 'Active'`;
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ FIXED: Remove ep.school_id from WHERE
+  const sql = `
+    SELECT 
+      ep.*,
+      sr.student_name, 
+      sr.mobile_number,
+      spd.father_name,
+      spd.mother_name,
+      cm.class_name, 
+      sm.section_name, 
+      sess.session_name,
+      em.event_name, 
+      em.fee as event_fee,
+      em.school_id as event_school_id,
+      sch.school_name, 
+      sch.address as school_address, 
+      sch.mobile as school_phone, 
+      sch.email as school_email,
+      sch.school_logo_url
+    FROM event_payments ep
+    LEFT JOIN student_registration sr ON ep.student_id = sr.student_id
+    LEFT JOIN student_parent_details spd ON ep.student_id = spd.student_id
+    LEFT JOIN class_master cm ON ep.class_id = cm.class_id
+    LEFT JOIN section_master sm ON ep.section_id = sm.section_id
+    LEFT JOIN master_session sess ON ep.session_id = sess.session_id
+    LEFT JOIN event_master em ON ep.event_id = em.event_id
+    LEFT JOIN school_registration sch ON sch.school_id = em.school_id
+    WHERE ep.receipt_number = ? AND ep.status = 'Active'
+  `;
+  
   db.query(sql, [receipt_number], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (!result || result.length === 0) return res.status(404).json({ success: false, message: 'Receipt not found' });
-    res.json({ success: true, data: result[0] });
+    if (err) {
+      console.error('Error fetching receipt:', err);
+      return res.status(500).json({ 
+        success: false, 
+        message: 'Database error', 
+        error: err.message 
+      });
+    }
+    
+    if (!result || result.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Receipt not found' 
+      });
+    }
+    
+    // ✅ Verify school_id matches
+    if (result[0].event_school_id !== school_id) {
+      return res.status(403).json({ 
+        success: false, 
+        message: 'You do not have permission to view this receipt' 
+      });
+    }
+    
+    res.json({ 
+      success: true, 
+      data: result[0] 
+    });
   });
 });
 
@@ -13099,25 +21381,26 @@ app.get('/api/event-payments/receipt/:receipt_number', (req, res) => {
 // =============================================
 // COLLECT EVENT FEE PAYMENT - FIXED with receipt_number save
 // =============================================
-app.post('/api/events/collect-fee', async (req, res) => {
+// =============================================
+// COLLECT EVENT FEE PAYMENT - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/events/collect-fee', async (req, res) => {
   const { 
-    event_id, 
-    student_id, 
-    class_id, 
-    section_id, 
-    session_id,
-    registration_id,
-    amount,
-    payment_mode,
-    transaction_id,
-    remarks,
-    created_by 
+    event_id, student_id, class_id, section_id, session_id,
+    registration_id, amount, payment_mode, transaction_id,
+    remarks, created_by, school_id
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
   const payment_date = currentDateTime.split(' ')[0];
   
-  // Validation
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
   if (!event_id) {
     return res.status(400).json({ success: false, message: 'Event ID is required' });
   }
@@ -13132,28 +21415,42 @@ app.post('/api/events/collect-fee', async (req, res) => {
   }
   
   try {
-    // Verify event exists
+    // Verify event exists and belongs to this school
     const eventResult = await new Promise((resolve, reject) => {
-      db.query("SELECT event_id, event_name, fee FROM event_master WHERE event_id = ? AND status = 'Active'", [event_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
+      db.query(
+        "SELECT event_id, event_name, fee FROM event_master WHERE event_id = ? AND school_id = ? AND status = 'Active'", 
+        [event_id, school_id], 
+        (err, result) => {
+          if (err) reject(err);
+          else resolve(result);
+        }
+      );
     });
     
     if (!eventResult || eventResult.length === 0) {
-      return res.status(404).json({ success: false, message: 'Event not found' });
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Event not found for this school' 
+      });
     }
     
     // Verify student exists
     const studentResult = await new Promise((resolve, reject) => {
-      db.query("SELECT student_name FROM student_registration WHERE student_id = ? AND status = 'Active'", [student_id], (err, result) => {
-        if (err) reject(err);
-        else resolve(result);
-      });
+      db.query(
+        "SELECT student_name FROM student_registration WHERE student_id = ? AND status = 'Active'", 
+        [student_id], 
+        (err, result) => {
+          if (err) reject(err);
+          else resolve(result);
+        }
+      );
     });
     
     if (!studentResult || studentResult.length === 0) {
-      return res.status(404).json({ success: false, message: 'Student not found' });
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Student not found' 
+      });
     }
     
     // Generate payment ID and receipt number
@@ -13165,65 +21462,34 @@ app.post('/api/events/collect-fee', async (req, res) => {
       INSERT INTO event_payments 
       (payment_id, event_id, student_id, class_id, section_id, session_id, 
        registration_id, amount, payment_mode, transaction_id, receipt_number,
-       payment_date, payment_status, remarks, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       payment_date, payment_status, school_id, remarks, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(insertSql, [
       payment_id, event_id, student_id, class_id || null, section_id || null, session_id || null,
       registration_id || null, amount, payment_mode, transaction_id || null, receipt_number,
-      payment_date, 'Paid', remarks || null, 'Active', currentDateTime, created_by || 'admin'
+      payment_date, 'Paid', school_id, remarks || null, 'Active', 
+      currentDateTime, created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert payment error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
       
-      // ✅ CRITICAL FIX: Update registration table with receipt_number
+      // Update registration table with receipt_number
       if (registration_id) {
-        const updateRegSql = `UPDATE event_registrations 
-          SET payment_status = 'Paid', 
-              registration_status = 'Confirmed', 
-              receipt_number = ?,
-              updated_at = ?,
-              updated_by = ?
-          WHERE event_registration_id = ?`;
+        const updateRegSql = `
+          UPDATE event_registrations 
+          SET payment_status = 'Paid', registration_status = 'Confirmed', 
+              receipt_number = ?, updated_at = ?, updated_by = ?
+          WHERE event_registration_id = ?
+        `;
         
-        db.query(updateRegSql, [receipt_number, currentDateTime, created_by || 'admin', registration_id], (err, updateResult) => {
-          if (err) {
-            console.error('Error updating registration with receipt:', err);
-          } else {
-            console.log('✅ Receipt number saved to registration:', receipt_number);
-            console.log('✅ Registration updated:', updateResult);
-          }
-        });
-      } else {
-        // If registration_id not provided, try to find and update by student_id and event_id
-        const findRegSql = `SELECT event_registration_id FROM event_registrations 
-          WHERE event_id = ? AND student_id = ? AND status = 'Active' 
-          ORDER BY id DESC LIMIT 1`;
-        
-        db.query(findRegSql, [event_id, student_id], (err, regResult) => {
-          if (err) {
-            console.error('Error finding registration:', err);
-          } else if (regResult && regResult.length > 0) {
-            const foundRegId = regResult[0].event_registration_id;
-            const updateRegSql = `UPDATE event_registrations 
-              SET payment_status = 'Paid', 
-                  registration_status = 'Confirmed', 
-                  receipt_number = ?,
-                  updated_at = ?,
-                  updated_by = ?
-              WHERE event_registration_id = ?`;
-            
-            db.query(updateRegSql, [receipt_number, currentDateTime, created_by || 'admin', foundRegId], (err) => {
-              if (err) {
-                console.error('Error updating registration with receipt:', err);
-              } else {
-                console.log('✅ Receipt number saved to registration (found by student):', receipt_number);
-              }
-            });
-          }
+        db.query(updateRegSql, [
+          receipt_number, currentDateTime, created_by || 'admin', registration_id
+        ], (err) => {
+          if (err) console.error('Error updating registration with receipt:', err);
         });
       }
       
@@ -13235,7 +21501,8 @@ app.post('/api/events/collect-fee', async (req, res) => {
           payment_id, 
           receipt_number,
           amount,
-          payment_mode
+          payment_mode,
+          school_id
         } 
       });
     });
@@ -13244,9 +21511,8 @@ app.post('/api/events/collect-fee', async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 });
-
 // GET STUDENT PAYMENT HISTORY
-app.get('/api/student-event-payments/:student_id', (req, res) => {
+app.get('/erp/student-event-payments/:student_id', (req, res) => {
   const { student_id } = req.params;
   const sql = `SELECT ep.*, em.event_name, em.fee as event_fee FROM event_payments ep LEFT JOIN event_master em ON ep.event_id = em.event_id WHERE ep.student_id = ? AND ep.status = 'Active' ORDER BY ep.id DESC`;
   db.query(sql, [student_id], (err, result) => {
@@ -13256,7 +21522,7 @@ app.get('/api/student-event-payments/:student_id', (req, res) => {
 });
 
 // GET EVENT PAYMENT SUMMARY
-app.get('/api/events/:event_id/payment-summary', (req, res) => {
+app.get('/erp/events/:event_id/payment-summary', (req, res) => {
   const { event_id } = req.params;
   const sql = `SELECT COUNT(*) as total_payments, SUM(CAST(amount AS DECIMAL(10,2))) as total_amount, COUNT(DISTINCT student_id) as unique_students FROM event_payments WHERE event_id = ? AND status = 'Active'`;
   db.query(sql, [event_id], (err, result) => {
@@ -13266,19 +21532,31 @@ app.get('/api/events/:event_id/payment-summary', (req, res) => {
 });
 
 // =============================================
-// GET SINGLE EVENT WITH AGENDA (FIXED)
 // =============================================
-app.get('/api/events/:event_id', (req, res) => {
+// GET SINGLE EVENT - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// GET SINGLE EVENT - WITH IMAGE URL (Like Student Profile)
+// =============================================
+app.get('/erp/events/:event_id', (req, res) => {
   const { event_id } = req.params;
+  const { school_id } = req.query;
   
-  console.log('Fetching event details for:', event_id);
+  console.log('📊 Fetching event details:', { event_id, school_id });
   
-  // First check if event exists
-  const checkSql = "SELECT * FROM event_master WHERE event_id = ? AND status = 'Active'";
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
   
-  db.query(checkSql, [event_id], (err, eventResult) => {
+  // ✅ Check if event exists and belongs to this school
+  const checkSql = "SELECT * FROM event_master WHERE event_id = ? AND status = 'Active' AND school_id = ?";
+  
+  db.query(checkSql, [event_id, school_id], (err, eventResult) => {
     if (err) {
-      console.error('Database error:', err);
+      console.error('❌ Database error:', err);
       return res.status(500).json({ 
         success: false, 
         message: 'Database error', 
@@ -13286,23 +21564,21 @@ app.get('/api/events/:event_id', (req, res) => {
       });
     }
     
-    console.log('Event query result:', eventResult);
-    
     if (!eventResult || eventResult.length === 0) {
       return res.status(404).json({ 
         success: false, 
-        message: 'Event not found' 
+        message: 'Event not found for this school' 
       });
     }
     
     const event = eventResult[0];
     
-    // Get agenda items
+    // ✅ Get agenda items
     const agendaSql = "SELECT * FROM event_agenda WHERE event_id = ? AND status = 'Active' ORDER BY agenda_time";
     
     db.query(agendaSql, [event_id], (err, agendaResult) => {
       if (err) {
-        console.error('Agenda fetch error:', err);
+        console.error('❌ Agenda fetch error:', err);
         return res.status(500).json({ 
           success: false, 
           message: 'Error fetching agenda', 
@@ -13318,34 +21594,39 @@ app.get('/api/events/:event_id', (req, res) => {
     });
   });
 });
-
-
 // =========================
 // VISITOR PURPOSE MASTER API
 // =========================
 
-// GET all visitor purposes
-app.get('/visitor-purposes', function (req, res) {
-  const sql = "SELECT * FROM visitor_purpose_master ORDER BY id DESC";
+
+// =============================================
+// GET VISITOR PURPOSES - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/visitor-purposes', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, function (err, result) {
+  console.log('📊 Fetching visitor purposes for school:', school_id);
+  
+  let sql = "SELECT * FROM visitor_purpose_master WHERE status = 'Active' ORDER BY purpose_name";
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += ' AND school_id = ?';
+    params.push(school_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
     if (err) {
-      console.error('Error fetching visitor purposes:', err);
-      return res.status(500).json({
-        success: false,
-        message: 'Error fetching data',
-        error: err
-      });
+      console.error('Error fetching purposes:', err);
+      return res.status(500).json({ success: false, error: err.message });
     }
-    res.json({
-      success: true,
-      data: result
-    });
+    console.log(`✅ Found ${result?.length || 0} visitor purposes`);
+    res.json({ success: true, data: result });
   });
 });
 
 // GET single visitor purpose
-app.get('/visitor-purposes/:id', function (req, res) {
+app.get('/erp/visitor-purposes/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM visitor_purpose_master WHERE id = ?";
   
@@ -13387,7 +21668,7 @@ const generateVisitorPurposeId = async (db) => {
 };
 
 // POST - Create new visitor purpose
-app.post('/visitor-purposes', async function (req, res) {
+app.post('/erp/visitor-purposes', async function (req, res) {
   const {
     school_id,
     purpose_name,
@@ -13439,7 +21720,7 @@ app.post('/visitor-purposes', async function (req, res) {
 });
 
 // PUT - Update visitor purpose
-app.put('/visitor-purposes/:id', function (req, res) {
+app.put('/erp/visitor-purposes/:id', function (req, res) {
   const id = req.params.id;
   const {
     purpose_name,
@@ -13482,7 +21763,7 @@ app.put('/visitor-purposes/:id', function (req, res) {
 });
 
 // DELETE - Delete visitor purpose
-app.delete('/visitor-purposes/:id', function (req, res) {
+app.delete('/erp/visitor-purposes/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this purpose is used in any visitor entries
@@ -13546,7 +21827,7 @@ const generateVisitorId = async (db) => {
 // =============================================
 // 1. GET ALL STAFF MEMBERS (for dropdown)
 // =============================================
-app.get('/api/staff-members', (req, res) => {
+app.get('/erp/staff-members', (req, res) => {
   const sql = `
     SELECT 
       s.employee_id, 
@@ -13576,7 +21857,7 @@ app.get('/api/staff-members', (req, res) => {
 // =============================================
 // 2. GET ALL DESIGNATIONS
 // =============================================
-app.get('/api/designations', (req, res) => {
+app.get('/erp/designations', (req, res) => {
   const sql = "SELECT designation_id, designation_name FROM staff_designation_master WHERE status = 'Active' ORDER BY designation_name";
   
   db.query(sql, (err, result) => {
@@ -13585,22 +21866,13 @@ app.get('/api/designations', (req, res) => {
   });
 });
 
-// =============================================
-// 3. GET ALL VISITOR PURPOSES
-// =============================================
-app.get('/api/visitor-purposes', (req, res) => {
-  const sql = "SELECT * FROM visitor_purpose_master WHERE status = 'Active' ORDER BY purpose_name";
-  
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result });
-  });
-});
+
+
 
 // =============================================
 // 4. GET ALL DEPARTMENTS
 // =============================================
-app.get('/staff-departments', (req, res) => {
+app.get('/erp/staff-departments', (req, res) => {
   const sql = "SELECT * FROM staff_departments_master ORDER BY department_name";
   
   db.query(sql, (err, result) => {
@@ -13612,11 +21884,41 @@ app.get('/staff-departments', (req, res) => {
 // =============================================
 // 5. GET ALL VISITORS
 // =============================================
-app.get('/api/visitors', (req, res) => {
-  const sql = "SELECT * FROM visitors WHERE status = 'Active' ORDER BY id DESC";
+// =============================================
+// GET ALL VISITORS - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/visitors', (req, res) => {
+  const { school_id } = req.query;
   
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
+  console.log('📊 Fetching visitors for school:', school_id);
+  
+  let sql = `
+    SELECT 
+      v.*,
+      vp.purpose_name,
+      d.department_name,
+      CONCAT(s.first_name, ' ', s.last_name) as staff_name
+    FROM visitors v
+    LEFT JOIN visitor_purpose_master vp ON v.purpose_id = vp.purpose_id
+    LEFT JOIN staff_departments_master d ON v.department_id = d.department_id
+    LEFT JOIN staff s ON v.whome_to_meet = s.employee_id
+    WHERE v.status = 'Active'
+  `;
+  const params = [];
+  
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += ' AND v.school_id = ?';
+    params.push(school_id);
+  }
+  
+  sql += ' ORDER BY v.id DESC';
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('Error fetching visitors:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    console.log(`✅ Found ${result?.length || 0} visitors`);
     res.json({ success: true, data: result });
   });
 });
@@ -13624,16 +21926,33 @@ app.get('/api/visitors', (req, res) => {
 // =============================================
 // 6. CHECK IN VISITOR
 // =============================================
-app.post('/api/visitors/checkin', async (req, res) => {
+// =============================================
+// CHECK IN VISITOR - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/visitors/checkin', async (req, res) => {
   const { 
     visitor_name, phone, email, purpose_id, whome_to_meet, 
-    department_id, vehicle_no, address, id_card_issued, remarks, created_by 
+    department_id, vehicle_no, address, id_card_issued, remarks, 
+    created_by, school_id 
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
   
+  console.log('📝 Check-in visitor:', { visitor_name, phone, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
   if (!visitor_name || !phone || !purpose_id) {
-    return res.status(400).json({ success: false, message: 'Name, phone and purpose are required' });
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Name, phone and purpose are required' 
+    });
   }
   
   try {
@@ -13649,17 +21968,36 @@ app.post('/api/visitors/checkin', async (req, res) => {
     `;
     
     db.query(sql, [
-      visitor_id, '1', visitor_name, phone, email || null, purpose_id, whome_to_meet || null,
-      department_id || null, check_in, 'Inside', id_card_issued || 'Yes', vehicle_no || null,
-      address || null, remarks || null, 'Active', currentDateTime, created_by || 'admin'
+      visitor_id, 
+      school_id,  // ✅ ADD school_id
+      visitor_name, 
+      phone, 
+      email || null, 
+      purpose_id, 
+      whome_to_meet || null,
+      department_id || null, 
+      check_in, 
+      'Inside', 
+      id_card_issued || 'Yes', 
+      vehicle_no || null,
+      address || null, 
+      remarks || null, 
+      'Active', 
+      currentDateTime, 
+      created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
-      res.json({ success: true, message: 'Visitor checked in successfully', data: { id: result.insertId, visitor_id } });
+      res.json({ 
+        success: true, 
+        message: 'Visitor checked in successfully', 
+        data: { id: result.insertId, visitor_id } 
+      });
     });
   } catch (error) {
+    console.error('Server error:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -13667,70 +22005,184 @@ app.post('/api/visitors/checkin', async (req, res) => {
 // =============================================
 // 7. CHECK OUT VISITOR
 // =============================================
-app.put('/api/visitors/checkout/:visitor_id', (req, res) => {
+// =============================================
+// CHECK OUT VISITOR - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// CHECK OUT VISITOR - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/visitors/checkout/:visitor_id', (req, res) => {
   const { visitor_id } = req.params;
+  const { school_id } = req.body;
   const currentDateTime = getCurrentDateTime();
   
-  const sql = "UPDATE visitors SET check_out = ?, visit_status = 'Departed', updated_at = ? WHERE visitor_id = ? AND visit_status = 'Inside'";
+  console.log('📝 Check-out visitor:', { visitor_id, school_id });
   
-  db.query(sql, [currentDateTime, currentDateTime, visitor_id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Visitor not found or already checked out' });
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if visitor exists and belongs to this school
+  const checkSql = "SELECT id, visit_status FROM visitors WHERE visitor_id = ? AND school_id = ? AND status = 'Active'";
+  db.query(checkSql, [visitor_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
     }
-    res.json({ success: true, message: 'Visitor checked out successfully' });
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Visitor not found for this school' 
+      });
+    }
+    
+    if (checkResult[0].visit_status === 'Departed') {
+      return res.status(400).json({ 
+        success: false, 
+        message: 'Visitor already checked out' 
+      });
+    }
+    
+    const sql = `
+      UPDATE visitors 
+      SET check_out = ?, visit_status = 'Departed', updated_at = ? 
+      WHERE visitor_id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [currentDateTime, currentDateTime, visitor_id, school_id], (err, result) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ 
+        success: true, 
+        message: 'Visitor checked out successfully' 
+      });
+    });
   });
 });
-
 // =============================================
 // 8. UPDATE VISITOR
 // =============================================
-app.put('/api/visitors/:visitor_id', (req, res) => {
+// =============================================
+// UPDATE VISITOR - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// UPDATE VISITOR - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/visitors/:visitor_id', (req, res) => {
   const { visitor_id } = req.params;
   const { 
     visitor_name, phone, email, purpose_id, whome_to_meet, department_id, 
-    vehicle_no, address, id_card_issued, remarks, updated_by 
+    vehicle_no, address, id_card_issued, remarks, updated_by, school_id 
   } = req.body;
-  
   const currentDateTime = getCurrentDateTime();
   
-  const sql = `
-    UPDATE visitors 
-    SET visitor_name = ?, phone = ?, email = ?, purpose_id = ?, whome_to_meet = ?,
-        department_id = ?, vehicle_no = ?, address = ?, id_card_issued = ?, remarks = ?,
-        updated_at = ?, updated_by = ?
-    WHERE visitor_id = ?
-  `;
+  console.log('📝 Updating visitor:', { visitor_id, school_id });
   
-  db.query(sql, [
-    visitor_name, phone, email, purpose_id, whome_to_meet, department_id, 
-    vehicle_no, address, id_card_issued, remarks, currentDateTime, 
-    updated_by || 'admin', visitor_id
-  ], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Visitor updated successfully' });
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if visitor exists and belongs to this school
+  const checkSql = "SELECT id FROM visitors WHERE visitor_id = ? AND school_id = ? AND status = 'Active'";
+  db.query(checkSql, [visitor_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Visitor not found for this school' 
+      });
+    }
+    
+    const sql = `
+      UPDATE visitors 
+      SET visitor_name = ?, phone = ?, email = ?, purpose_id = ?, whome_to_meet = ?,
+          department_id = ?, vehicle_no = ?, address = ?, id_card_issued = ?, remarks = ?,
+          updated_at = ?, updated_by = ?
+      WHERE visitor_id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      visitor_name, phone, email, purpose_id, whome_to_meet, department_id, 
+      vehicle_no, address, id_card_issued, remarks, currentDateTime, 
+      updated_by || 'admin', visitor_id, school_id
+    ], (err) => {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ 
+        success: true, 
+        message: 'Visitor updated successfully' 
+      });
+    });
   });
 });
-
 // =============================================
 // 9. DELETE VISITOR
 // =============================================
-app.delete('/api/visitors/:visitor_id', (req, res) => {
+// =============================================
+// DELETE VISITOR - WITH SCHOOL ID (FIXED)
+// =============================================
+app.delete('/erp/visitors/:visitor_id', (req, res) => {
   const { visitor_id } = req.params;
+  const { school_id } = req.query;
   const currentDateTime = getCurrentDateTime();
   
-  const sql = "UPDATE visitors SET status = 'Inactive', updated_at = ? WHERE visitor_id = ?";
+  console.log('🗑️ Deleting visitor:', { visitor_id, school_id });
   
-  db.query(sql, [currentDateTime, visitor_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Visitor deleted successfully' });
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if visitor exists and belongs to this school
+  const checkSql = "SELECT id FROM visitors WHERE visitor_id = ? AND school_id = ?";
+  db.query(checkSql, [visitor_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('Check error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Visitor not found for this school' 
+      });
+    }
+    
+    const sql = "UPDATE visitors SET status = 'Inactive', updated_at = ? WHERE visitor_id = ? AND school_id = ?";
+    db.query(sql, [currentDateTime, visitor_id, school_id], (err) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      res.json({ 
+        success: true, 
+        message: 'Visitor deleted successfully' 
+      });
+    });
   });
 });
 
 // =============================================
 // 10. GET STAFF BY DEPARTMENT
 // =============================================
-app.get('/api/staff-by-department/:department_id', (req, res) => {
+app.get('/erp/staff-by-department/:department_id', (req, res) => {
   const { department_id } = req.params;
   
   const sql = `
@@ -13773,44 +22225,13 @@ const generateNewVisitorId = async (db) => {
   });
 };
 
-// 1. GET ALL STAFF MEMBERS
-app.get('/api/staff-members', (req, res) => {
-  const sql = `
-    SELECT 
-      s.employee_id, 
-      s.first_name, 
-      s.last_name, 
-      s.designation_id, 
-      s.department_id,
-      d.designation_name,
-      CONCAT(s.first_name, ' ', s.last_name) as full_name
-    FROM staff s
-    LEFT JOIN staff_designation_master d ON s.designation_id = d.designation_id
-    WHERE s.status = 'Active'
-    ORDER BY s.first_name
-  `;
-  
-  db.query(sql, (err, result) => {
-    if (err) {
-      console.error('Error fetching staff:', err);
-      return res.status(500).json({ success: false, error: err.message, data: [] });
-    }
-    res.json({ success: true, data: result || [] });
-  });
-});
 
-// 2. GET ALL VISITOR PURPOSES
-app.get('/api/visitor-purposes', (req, res) => {
-  const sql = "SELECT * FROM visitor_purpose_master WHERE status = 'Active' ORDER BY purpose_name";
-  
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result });
-  });
-});
+
+
+
 
 // 3. GET ALL DEPARTMENTS
-app.get('/staff-departments', (req, res) => {
+app.get('/erp/staff-departments', (req, res) => {
   const sql = "SELECT * FROM staff_departments_master ORDER BY department_name";
   
   db.query(sql, (err, result) => {
@@ -13819,18 +22240,10 @@ app.get('/staff-departments', (req, res) => {
   });
 });
 
-// 4. GET ALL VISITORS
-app.get('/api/visitors', (req, res) => {
-  const sql = "SELECT * FROM visitors WHERE status = 'Active' ORDER BY id DESC";
-  
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, data: result });
-  });
-});
+
 
 // 5. CHECK IN VISITOR (using renamed function)
-app.post('/api/visitors/checkin', async (req, res) => {
+app.post('/erp/visitors/checkin', async (req, res) => {
   const { visitor_name, phone, email, purpose_id, whome_to_meet, department_id, vehicle_no, address, id_card_issued, remarks, created_by } = req.body;
   const currentDateTime = getCurrentDateTime();
   
@@ -13867,7 +22280,7 @@ app.post('/api/visitors/checkin', async (req, res) => {
 });
 
 // 6. CHECK OUT VISITOR
-app.put('/api/visitors/checkout/:visitor_id', (req, res) => {
+app.put('/erp/visitors/checkout/:visitor_id', (req, res) => {
   const { visitor_id } = req.params;
   const currentDateTime = getCurrentDateTime();
   
@@ -13883,72 +22296,14 @@ app.put('/api/visitors/checkout/:visitor_id', (req, res) => {
 });
 
 // 7. UPDATE VISITOR
-app.put('/api/visitors/:visitor_id', (req, res) => {
-  const { visitor_id } = req.params;
-  const { visitor_name, phone, email, purpose_id, whome_to_meet, department_id, vehicle_no, address, id_card_issued, remarks, updated_by } = req.body;
-  const currentDateTime = getCurrentDateTime();
-  
-  const sql = `
-    UPDATE visitors 
-    SET visitor_name = ?, phone = ?, email = ?, purpose_id = ?, whome_to_meet = ?,
-        department_id = ?, vehicle_no = ?, address = ?, id_card_issued = ?, remarks = ?,
-        updated_at = ?, updated_by = ?
-    WHERE visitor_id = ?
-  `;
-  
-  db.query(sql, [
-    visitor_name, phone, email, purpose_id, whome_to_meet, department_id, 
-    vehicle_no, address, id_card_issued, remarks, currentDateTime, 
-    updated_by || 'admin', visitor_id
-  ], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Visitor updated successfully' });
-  });
-});
 
-// 8. DELETE VISITOR
-app.delete('/api/visitors/:visitor_id', (req, res) => {
-  const { visitor_id } = req.params;
-  const currentDateTime = getCurrentDateTime();
-  
-  const sql = "UPDATE visitors SET status = 'Inactive', updated_at = ? WHERE visitor_id = ?";
-  
-  db.query(sql, [currentDateTime, visitor_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Visitor deleted successfully' });
-  });
-});
+
 
 console.log('✅ Visitor Management APIs loaded successfully');
 
 
 
-// GET ALL STAFF MEMBERS
-app.get('/api/staff-members', (req, res) => {
-  const sql = `
-    SELECT 
-      s.employee_id, 
-      s.first_name, 
-      s.last_name, 
-      s.designation_id, 
-      s.department_id,
-      d.designation_name,
-      CONCAT(s.first_name, ' ', s.last_name) as full_name
-    FROM staff s
-    LEFT JOIN staff_designation_master d ON s.designation_id = d.designation_id
-    WHERE s.status = 'Active'
-    ORDER BY s.first_name
-  `;
-  
-  db.query(sql, (err, result) => {
-    if (err) {
-      console.error('Error fetching staff:', err);
-      return res.status(500).json({ success: false, error: err.message, data: [] });
-    }
-    console.log('Staff members found:', result.length);
-    res.json({ success: true, data: result || [] });
-  });
-});
+
 
 
 // =========================
@@ -13956,27 +22311,39 @@ app.get('/api/staff-members', (req, res) => {
 // =========================
 
 // GET all holiday types
-app.get('/holiday-types', function (req, res) {
-  const sql = "SELECT * FROM master_holiday_type ORDER BY id DESC";
-  
-  db.query(sql, function (err, result) {
-    if (err) {
-      console.error('Error fetching holiday types:', err);
-      return res.status(500).json({
-        success: false,
-        message: 'Error fetching data',
-        error: err
-      });
+// =============================================
+// GET HOLIDAY TYPES - WITH SCHOOL ID FILTER
+// =============================================
+app.get('/erp/holiday-types', (req, res) => {
+    const { school_id } = req.query;
+    
+    console.log('📊 Fetching holiday types for school:', school_id);
+    
+    let sql = "SELECT * FROM master_holiday_type WHERE status = 'Active'";
+    const params = [];
+    
+    if (school_id && school_id !== 'undefined' && school_id !== 'null') {
+        sql += ' AND school_id = ?';
+        params.push(school_id);
     }
-    res.json({
-      success: true,
-      data: result
+    
+    sql += ' ORDER BY holiday_type_name';
+    
+    db.query(sql, params, (err, result) => {
+        if (err) {
+            console.error('Error fetching holiday types:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching holiday types',
+                error: err.message
+            });
+        }
+        res.json({ success: true, data: result || [] });
     });
-  });
 });
 
 // GET single holiday type
-app.get('/holiday-types/:id', function (req, res) {
+app.get('/erp/holiday-types/:id', function (req, res) {
   const id = req.params.id;
   const sql = "SELECT * FROM master_holiday_type WHERE id = ?";
   
@@ -14018,7 +22385,7 @@ const generateHolidayTypeId = async (db) => {
 };
 
 // POST - Create new holiday type
-app.post('/holiday-types', async function (req, res) {
+app.post('/erp/holiday-types', async function (req, res) {
   const {
     school_id,
     holiday_type_name,
@@ -14072,7 +22439,7 @@ app.post('/holiday-types', async function (req, res) {
 });
 
 // PUT - Update holiday type
-app.put('/holiday-types/:id', function (req, res) {
+app.put('/erp/holiday-types/:id', function (req, res) {
   const id = req.params.id;
   const {
     holiday_type_name,
@@ -14119,7 +22486,7 @@ app.put('/holiday-types/:id', function (req, res) {
 });
 
 // DELETE - Delete holiday type
-app.delete('/holiday-types/:id', function (req, res) {
+app.delete('/erp/holiday-types/:id', function (req, res) {
   const id = req.params.id;
   
   // First check if this holiday type is used in any holidays
@@ -14183,28 +22550,46 @@ const generateHolidayId = async (db) => {
 // =============================================
 // 1. GET ALL HOLIDAYS
 // =============================================
-app.get('/api/holidays', (req, res) => {
-  const sql = `
-    SELECT h.*, t.holiday_type_name, t.color_code 
-    FROM master_holiday h
-    LEFT JOIN master_holiday_type t ON h.holiday_type_id = t.holiday_type_id
-    WHERE h.status = 'Active'
-    ORDER BY h.holiday_date ASC
-  `;
-  
-  db.query(sql, (err, result) => {
-    if (err) {
-      console.error('Error fetching holidays:', err);
-      return res.status(500).json({ success: false, error: err.message });
+// =============================================
+// GET HOLIDAYS - WITH SCHOOL ID FILTER
+// =============================================
+app.get('/erp/holidays', (req, res) => {
+    const { school_id } = req.query;
+    
+    console.log('📊 Fetching holidays for school:', school_id);
+    
+    // ✅ Allow school_id optional (super admin ke liye)
+    let sql = `
+        SELECT h.*, t.holiday_type_name, t.color_code 
+        FROM master_holiday h
+        LEFT JOIN master_holiday_type t ON h.holiday_type_id = t.holiday_type_id
+        WHERE h.status = 'Active'
+    `;
+    const params = [];
+    
+    if (school_id && school_id !== 'undefined' && school_id !== 'null') {
+        sql += ' AND h.school_id = ?';
+        params.push(school_id);
     }
-    res.json({ success: true, data: result });
-  });
+    
+    sql += ' ORDER BY h.holiday_date ASC';
+    
+    db.query(sql, params, (err, result) => {
+        if (err) {
+            console.error('Error fetching holidays:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching holidays',
+                error: err.message
+            });
+        }
+        res.json({ success: true, data: result || [] });
+    });
 });
-
 // =============================================
 // 2. GET SINGLE HOLIDAY
 // =============================================
-app.get('/api/holidays/:id', (req, res) => {
+app.get('/erp/holidays/:id', (req, res) => {
   const { id } = req.params;
   const sql = "SELECT * FROM master_holiday WHERE id = ? AND status = 'Active'";
   
@@ -14220,166 +22605,303 @@ app.get('/api/holidays/:id', (req, res) => {
 // =============================================
 // 3. CREATE HOLIDAY
 // =============================================
-app.post('/api/holidays', async (req, res) => {
-  const {
-    holiday_name,
-    holiday_date,
-    holiday_type_id,
-    description,
-    applicable_for,
-    session_id,
-    year,
-    is_optional,
-    status,
-    created_by
-  } = req.body;
-  
-  const currentDateTime = getCurrentDateTime();
-  
-  if (!holiday_name || !holiday_date || !holiday_type_id) {
-    return res.status(400).json({ 
-      success: false, 
-      message: 'Holiday name, date and type are required' 
-    });
-  }
-  
-  try {
-    const holiday_id = await generateHolidayId(db);
-    const holidayYear = year || new Date(holiday_date).getFullYear();
+// =============================================
+// CREATE HOLIDAY - WITH SCHOOL ID
+// =============================================
+app.post('/erp/holidays', async (req, res) => {
+    const {
+        holiday_name,
+        holiday_date,
+        holiday_type_id,
+        description,
+        applicable_for,
+        session_id,
+        year,
+        is_optional,
+        status,
+        created_by,
+        school_id  // ✅ ADD school_id
+    } = req.body;
     
-    const sql = `
-      INSERT INTO master_holiday 
-      (holiday_id, holiday_name, holiday_date, holiday_type_id, description, 
-       applicable_for, session_id, year, is_optional, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `;
+    const currentDateTime = getCurrentDateTime();
     
-    db.query(sql, [
-      holiday_id, holiday_name, holiday_date, holiday_type_id, description || null,
-      applicable_for || 'All', session_id || null, holidayYear, is_optional || 'No',
-      status || 'Active', currentDateTime, created_by || 'admin'
-    ], (err, result) => {
-      if (err) {
-        console.error('Insert error:', err);
-        return res.status(500).json({ success: false, error: err.message });
-      }
-      res.json({ 
-        success: true, 
-        message: 'Holiday added successfully', 
-        data: { id: result.insertId, holiday_id } 
-      });
-    });
-  } catch (error) {
-    console.error('Server error:', error);
-    res.status(500).json({ success: false, error: error.message });
-  }
+    // ✅ VALIDATE school_id
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+    
+    if (!holiday_name || !holiday_date || !holiday_type_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'Holiday name, date and type are required'
+        });
+    }
+    
+    try {
+        const holiday_id = await generateHolidayId(db);
+        const holidayYear = year || new Date(holiday_date).getFullYear();
+        
+        const sql = `
+            INSERT INTO master_holiday 
+            (holiday_id, school_id, holiday_name, holiday_date, holiday_type_id, description, 
+             applicable_for, session_id, year, is_optional, status, created_at, created_by) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `;
+        
+        db.query(sql, [
+            holiday_id,
+            school_id,  
+            holiday_name,
+            holiday_date,
+            holiday_type_id,
+            description || null,
+            applicable_for || 'All',
+            session_id || null,
+            holidayYear,
+            is_optional || 'No',
+            status || 'Active',
+            currentDateTime,
+            created_by || 'admin'
+        ], (err, result) => {
+            if (err) {
+                console.error('Insert error:', err);
+                return res.status(500).json({
+                    success: false,
+                    message: 'Failed to create holiday',
+                    error: err.message
+                });
+            }
+            res.json({
+                success: true,
+                message: 'Holiday added successfully',
+                data: { id: result.insertId, holiday_id }
+            });
+        });
+    } catch (error) {
+        console.error('Server error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Server error',
+            error: error.message
+        });
+    }
 });
 
 // =============================================
 // 4. UPDATE HOLIDAY
 // =============================================
-app.put('/api/holidays/:id', (req, res) => {
-  const { id } = req.params;
-  const {
-    holiday_name,
-    holiday_date,
-    holiday_type_id,
-    description,
-    applicable_for,
-    session_id,
-    year,
-    is_optional,
-    status,
-    updated_by
-  } = req.body;
-  
-  const currentDateTime = getCurrentDateTime();
-  const holidayYear = year || (holiday_date ? new Date(holiday_date).getFullYear() : null);
-  
-  const sql = `
-    UPDATE master_holiday 
-    SET holiday_name = ?, holiday_date = ?, holiday_type_id = ?, description = ?,
-        applicable_for = ?, session_id = ?, year = ?, is_optional = ?,
-        status = ?, updated_at = ?, updated_by = ?
-    WHERE id = ?
-  `;
-  
-  db.query(sql, [
-    holiday_name, holiday_date, holiday_type_id, description,
-    applicable_for, session_id, holidayYear, is_optional,
-    status, currentDateTime, updated_by || 'admin', id
-  ], (err, result) => {
-    if (err) {
-      console.error('Update error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+// =============================================
+// UPDATE HOLIDAY - WITH SCHOOL ID CHECK
+// =============================================
+app.put('/erp/holidays/:id', (req, res) => {
+    const { id } = req.params;
+    const {
+        holiday_name,
+        holiday_date,
+        holiday_type_id,
+        description,
+        applicable_for,
+        session_id,
+        year,
+        is_optional,
+        status,
+        updated_by,
+        school_id  // ✅ ADD school_id
+    } = req.body;
+    
+    const currentDateTime = getCurrentDateTime();
+    const holidayYear = year || (holiday_date ? new Date(holiday_date).getFullYear() : null);
+    
+    // ✅ VALIDATE school_id
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
-    res.json({ success: true, message: 'Holiday updated successfully' });
-  });
+    
+    // ✅ Check if holiday exists and belongs to this school
+    const checkSql = "SELECT id FROM master_holiday WHERE id = ? AND school_id = ?";
+    db.query(checkSql, [id, school_id], (err, checkResult) => {
+        if (err) {
+            return res.status(500).json({
+                success: false,
+                message: 'Error checking holiday',
+                error: err.message
+            });
+        }
+        if (checkResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Holiday not found for this school'
+            });
+        }
+        
+        const sql = `
+            UPDATE master_holiday 
+            SET holiday_name = ?, holiday_date = ?, holiday_type_id = ?, description = ?,
+                applicable_for = ?, session_id = ?, year = ?, is_optional = ?,
+                status = ?, updated_at = ?, updated_by = ?
+            WHERE id = ? AND school_id = ?
+        `;
+        
+        db.query(sql, [
+            holiday_name,
+            holiday_date,
+            holiday_type_id,
+            description,
+            applicable_for,
+            session_id,
+            holidayYear,
+            is_optional,
+            status,
+            currentDateTime,
+            updated_by || 'admin',
+            id,
+            school_id  // ✅ ADD school_id in WHERE
+        ], (err, result) => {
+            if (err) {
+                console.error('Update error:', err);
+                return res.status(500).json({
+                    success: false,
+                    message: 'Failed to update holiday',
+                    error: err.message
+                });
+            }
+            res.json({
+                success: true,
+                message: 'Holiday updated successfully'
+            });
+        });
+    });
 });
 
 // =============================================
 // 5. DELETE HOLIDAY (Soft Delete)
 // =============================================
-app.delete('/api/holidays/:id', (req, res) => {
-  const { id } = req.params;
-  const currentDateTime = getCurrentDateTime();
-  
-  const sql = "UPDATE master_holiday SET status = 'Inactive', updated_at = ? WHERE id = ?";
-  
-  db.query(sql, [currentDateTime, id], (err, result) => {
-    if (err) {
-      console.error('Delete error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+// =============================================
+// DELETE HOLIDAY - WITH SCHOOL ID CHECK
+// =============================================
+app.delete('/erp/holidays/:id', (req, res) => {
+    const { id } = req.params;
+    const { school_id } = req.query;  // ✅ Query se school_id lo
+    const currentDateTime = getCurrentDateTime();
+    
+    console.log('🗑️ Deleting holiday:', { id, school_id });
+    
+    // ✅ VALIDATE school_id
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
     }
-    res.json({ success: true, message: 'Holiday deleted successfully' });
-  });
+    
+    // ✅ Check if holiday exists and belongs to this school
+    const checkSql = "SELECT id FROM master_holiday WHERE id = ? AND school_id = ?";
+    db.query(checkSql, [id, school_id], (err, checkResult) => {
+        if (err) {
+            return res.status(500).json({
+                success: false,
+                message: 'Error checking holiday',
+                error: err.message
+            });
+        }
+        if (checkResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Holiday not found for this school'
+            });
+        }
+        
+        // ✅ Soft delete with school_id
+        const sql = "UPDATE master_holiday SET status = 'Inactive', updated_at = ? WHERE id = ? AND school_id = ?";
+        db.query(sql, [currentDateTime, id, school_id], (err, result) => {
+            if (err) {
+                console.error('Delete error:', err);
+                return res.status(500).json({
+                    success: false,
+                    message: 'Failed to delete holiday',
+                    error: err.message
+                });
+            }
+            res.json({
+                success: true,
+                message: 'Holiday deleted successfully'
+            });
+        });
+    });
 });
 
 // =============================================
 // 6. CHECK IF DATE IS HOLIDAY
 // =============================================
-app.get('/api/holiday-check', (req, res) => {
-  const { date } = req.query;
-  
-  if (!date) {
-    return res.status(400).json({ success: false, message: 'Date is required' });
-  }
-  
-  const sql = `
-    SELECT h.*, t.holiday_type_name, t.color_code 
-    FROM master_holiday h
-    LEFT JOIN master_holiday_type t ON h.holiday_type_id = t.holiday_type_id
-    WHERE h.holiday_date = ? AND h.status = 'Active'
-  `;
-  
-  db.query(sql, [date], (err, result) => {
-    if (err) {
-      console.error('Error checking holiday:', err);
-      return res.status(500).json({ success: false, error: err.message });
+// =============================================
+// CHECK DATE - WITH SCHOOL ID
+// =============================================
+app.get('/erp/holiday-check', (req, res) => {
+    const { date, school_id } = req.query;
+    
+    console.log('📊 Checking holiday:', { date, school_id });
+    
+    if (!date) {
+        return res.status(400).json({
+            success: false,
+            message: 'Date is required'
+        });
     }
     
-    if (result.length > 0) {
-      res.json({ 
-        success: true, 
-        data: { 
-          is_holiday: true, 
-          holiday_name: result[0].holiday_name,
-          holiday_type_id: result[0].holiday_type_id,
-          holiday_type_name: result[0].holiday_type_name,
-          description: result[0].description,
-          color_code: result[0].color_code
-        } 
-      });
-    } else {
-      res.json({ success: true, data: { is_holiday: false } });
+    let sql = `
+        SELECT h.*, t.holiday_type_name, t.color_code 
+        FROM master_holiday h
+        LEFT JOIN master_holiday_type t ON h.holiday_type_id = t.holiday_type_id
+        WHERE h.holiday_date = ? AND h.status = 'Active'
+    `;
+    const params = [date];
+    
+    if (school_id && school_id !== 'undefined' && school_id !== 'null') {
+        sql += ' AND h.school_id = ?';
+        params.push(school_id);
     }
-  });
+    
+    db.query(sql, params, (err, result) => {
+        if (err) {
+            console.error('Error checking holiday:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error checking holiday',
+                error: err.message
+            });
+        }
+        
+        if (result.length > 0) {
+            res.json({
+                success: true,
+                data: {
+                    is_holiday: true,
+                    holiday_name: result[0].holiday_name,
+                    holiday_type_id: result[0].holiday_type_id,
+                    holiday_type_name: result[0].holiday_type_name,
+                    description: result[0].description,
+                    color_code: result[0].color_code
+                }
+            });
+        } else {
+            res.json({
+                success: true,
+                data: { is_holiday: false }
+            });
+        }
+    });
 });
 
 // =============================================
 // 7. GET HOLIDAYS BY YEAR
 // =============================================
-app.get('/api/holidays-by-year', (req, res) => {
+app.get('/erp/holidays-by-year', (req, res) => {
   const { year } = req.query;
   
   let sql = `
@@ -14409,7 +22931,7 @@ app.get('/api/holidays-by-year', (req, res) => {
 // =============================================
 // 8. GET HOLIDAYS BY TYPE
 // =============================================
-app.get('/api/holidays-by-type/:type_id', (req, res) => {
+app.get('/erp/holidays-by-type/:type_id', (req, res) => {
   const { type_id } = req.params;
   
   const sql = `
@@ -14432,7 +22954,7 @@ app.get('/api/holidays-by-type/:type_id', (req, res) => {
 // =============================================
 // 9. GET HOLIDAY SUMMARY (Count by type and year)
 // =============================================
-app.get('/api/holiday-summary', (req, res) => {
+app.get('/erp/holiday-summary', (req, res) => {
   const { year } = req.query;
   
   let sql = `
@@ -14465,27 +22987,7 @@ app.get('/api/holiday-summary', (req, res) => {
 
 console.log('✅ Holiday Management APIs loaded successfully');
 
-// Check if date is holiday (Already in your backend)
-app.get('/api/holiday-check', (req, res) => {
-  const { date } = req.query;
-  const sql = "SELECT * FROM master_holiday WHERE holiday_date = ? AND status = 'Active'";
-  db.query(sql, [date], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (result.length > 0) {
-      res.json({ 
-        success: true, 
-        data: { 
-          is_holiday: true, 
-          holiday_name: result[0].holiday_name,
-          holiday_type: result[0].holiday_type_id,
-          description: result[0].description
-        } 
-      });
-    } else {
-      res.json({ success: true, data: { is_holiday: false } });
-    }
-  });
-});
+
 
 // =============================================
 // STAFF BANK DETAILS API - Add this to server.js
@@ -14507,7 +23009,7 @@ const generateBankDetailsId = async (db) => {
 };
 
 // GET - Fetch bank details
-app.get('/staff-bank-details/:employee_id', (req, res) => {
+app.get('/erp/staff-bank-details/:employee_id', (req, res) => {
   const { employee_id } = req.params;
   const sql = "SELECT * FROM staff_bank_details WHERE employee_id = ? AND status = 'Active'";
   
@@ -14518,7 +23020,7 @@ app.get('/staff-bank-details/:employee_id', (req, res) => {
 });
 
 // POST - Save bank details
-app.post('/staff-bank-details', async (req, res) => {
+app.post('/erp/staff-bank-details', async (req, res) => {
   const { employee_id, registration_id, bank_name, account_number, ifsc_code, branch_name, upi_id, created_by } = req.body;
   const currentDateTime = getCurrentDateTime();
   
@@ -14550,7 +23052,7 @@ app.post('/staff-bank-details', async (req, res) => {
 });
 
 // DELETE - Delete bank details
-app.delete('/staff-bank-details/:employee_id', (req, res) => {
+app.delete('/erp/staff-bank-details/:employee_id', (req, res) => {
   const { employee_id } = req.params;
   const currentDateTime = getCurrentDateTime();
   const sql = "UPDATE staff_bank_details SET status = 'Inactive', updated_at = ? WHERE employee_id = ?";
@@ -14561,13 +23063,14 @@ app.delete('/staff-bank-details/:employee_id', (req, res) => {
 });
 
 
-
-
 // =============================================
-// NOTICE BOARD APIS WITH EMAIL (SPAM FIX)
+// NOTICE BOARD APIS WITH EMAIL (PRODUCTION URL FIX)
 // =============================================
 
 const nodemailer = require('nodemailer');
+
+// ✅ PRODUCTION BASE URL - YE APNE LIVE DOMAIN SE BADLEIN
+const BASE_URL = 'https://schoolzenerp.com';  // <-- YAHAN APNA DOMAIN DAALEIN
 
 // ✅ Email Configuration - YOUR APP PASSWORD
 const emailTransporter = nodemailer.createTransport({
@@ -14575,7 +23078,14 @@ const emailTransporter = nodemailer.createTransport({
   auth: {
     user: 'kushmaniagot@gmail.com',
     pass: 'rrix obsy cavq pnao'
-  }
+  },
+  // ✅ ADD THESE TO PREVENT DRAFTS
+  tls: {
+    rejectUnauthorized: false
+  },
+  pool: true,
+  maxConnections: 1,
+  rateLimit: 2
 });
 
 // Test email connection
@@ -14604,6 +23114,9 @@ const generateNoticeId = async (db) => {
 };
 
 // Function to get recipient emails
+// =============================================
+// GET RECIPIENT EMAILS - WITH SCHOOL ID (FIXED)
+// =============================================
 const getRecipientEmails = async (db, noticeData) => {
   const { target_audience, role_id, department_id, class_id, section_id, session_id, specific_user_id } = noticeData;
   let emails = [];
@@ -14701,10 +23214,11 @@ const getRecipientEmails = async (db, noticeData) => {
   }
 };
 
-// ✅ IMPROVED: Send email with better headers to avoid spam
+// ✅ UPDATED: Send email with PRODUCTION URL
 const sendEmailNotification = async (to, title, description, notice_id) => {
+  // ✅ USE PRODUCTION URL - NOT LOCALHOST
+  const noticeLink = `${BASE_URL}/notices/${notice_id}`;
   const subject = `📢 New Notice: ${title}`;
-  const noticeLink = `http://192.168.0.108:5173/notices/${notice_id}`;
   
   // Get current date and time for email headers
   const currentDateTime = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
@@ -14826,9 +23340,9 @@ const sendEmailNotification = async (to, title, description, notice_id) => {
         </div>
         <div class="email-body">
           <div class="badge">NEW NOTIFICATION</div>
-          <h2 class="notice-title">📢 ${title}</h2>
+          <h2 class="notice-title">📢 ${title.replace(/[<>]/g, '')}</h2>
           <div class="notice-description">
-            ${description.replace(/\n/g, '<br>')}
+            ${description.replace(/\n/g, '<br>').replace(/[<>]/g, '')}
           </div>
           <div class="notice-meta">
             <span>📅 Posted: ${currentDateTime}</span>
@@ -14862,13 +23376,11 @@ const sendEmailNotification = async (to, title, description, notice_id) => {
     subject: subject,
     html: htmlContent,
     headers: {
-      'X-Priority': '3',
-      'X-Mailer': 'School ERP System',
+      'X-Priority': '3 (Normal)',
+      'X-Mailer': 'School ERP System v1.0',
       'X-Organization': 'School Management System',
-      'List-Unsubscribe': `<http://192.168.0.108:5173/unsubscribe>`,
-      'Feedback-ID': 'school-erp:notifications'
-    },
-    priority: 'normal'
+      'Disposition-Notification-To': 'kushmaniagot@gmail.com'
+    }
   };
   
   try {
@@ -14877,6 +23389,11 @@ const sendEmailNotification = async (to, title, description, notice_id) => {
     return true;
   } catch (error) {
     console.error(`❌ Failed to send email to ${to}:`, error.message);
+    if (error.code === 'EAUTH') {
+      console.error('❌ Authentication failed! Check your app password.');
+    } else if (error.response) {
+      console.error('❌ Gmail response:', error.response);
+    }
     return false;
   }
 };
@@ -14910,17 +23427,31 @@ const sendBulkEmails = async (recipients, title, description, notice_id) => {
 // =============================================
 // 1. GET ALL NOTICES
 // =============================================
-app.get('/api/notices', (req, res) => {
-  const sql = `
+// =============================================
+// GET ALL NOTICES - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/notices', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching notices for school:', school_id);
+  
+  let sql = `
     SELECT n.*, 
            CONCAT(s.first_name, ' ', s.last_name) as creator_name
     FROM notice_board n
     LEFT JOIN staff s ON n.created_by = s.employee_id
     WHERE n.status = 'Active'
-    ORDER BY n.is_pinned DESC, n.created_at DESC
   `;
+  const params = [];
   
-  db.query(sql, (err, result) => {
+  if (school_id) {
+    sql += ' AND n.school_id = ?';
+    params.push(school_id);
+  }
+  
+  sql += ' ORDER BY n.is_pinned DESC, n.created_at DESC';
+  
+  db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Error fetching notices:', err);
       return res.status(500).json({ success: false, error: err.message });
@@ -14932,18 +23463,34 @@ app.get('/api/notices', (req, res) => {
 // =============================================
 // 2. CREATE NOTICE (WITH EMAIL)
 // =============================================
-app.post('/api/notices', async (req, res) => {
+// =============================================
+// CREATE NOTICE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.post('/erp/notices', async (req, res) => {
   const {
     title, description, notice_type, target_audience, role_id,
     department_id, class_id, section_id, session_id, specific_user_id,
     priority, send_email, is_pinned, start_date, end_date, attachment_url,
-    created_by
+    created_by, school_id
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
   
+  console.log('📝 Creating notice:', { title, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
   if (!title || !description) {
-    return res.status(400).json({ success: false, message: 'Title and description are required' });
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Title and description are required' 
+    });
   }
   
   try {
@@ -14951,20 +23498,35 @@ app.post('/api/notices', async (req, res) => {
     
     const sql = `
       INSERT INTO notice_board 
-      (notice_id, title, description, notice_type, target_audience, role_id,
+      (notice_id, school_id, title, description, notice_type, target_audience, role_id,
        department_id, class_id, section_id, session_id, specific_user_id,
        priority, send_email, is_pinned, start_date, end_date, attachment_url,
        status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      notice_id, title, description, notice_type || 'General',
-      target_audience || 'All', role_id || null, department_id || null,
-      class_id || null, section_id || null, session_id || null, specific_user_id || null,
-      priority || 'Normal', send_email || 'No', is_pinned || 'No',
-      start_date || null, end_date || null, attachment_url || null,
-      'Active', currentDateTime, created_by || 'admin'
+      notice_id, 
+      school_id,  // ✅ ADD school_id
+      title, 
+      description, 
+      notice_type || 'General',
+      target_audience || 'All', 
+      role_id || null, 
+      department_id || null,
+      class_id || null, 
+      section_id || null, 
+      session_id || null, 
+      specific_user_id || null,
+      priority || 'Normal', 
+      send_email || 'No', 
+      is_pinned || 'No',
+      start_date || null, 
+      end_date || null, 
+      attachment_url || null,
+      'Active', 
+      currentDateTime, 
+      created_by || 'admin'
     ], async (err, result) => {
       if (err) {
         console.error('Insert error:', err);
@@ -14973,7 +23535,7 @@ app.post('/api/notices', async (req, res) => {
       
       console.log(`✅ Notice created: ${notice_id}`);
       
-      // Send email notifications if send_email is Yes
+      // ✅ Send email notifications if send_email is Yes
       if (send_email === 'Yes') {
         console.log('📧 Sending email notifications...');
         
@@ -14991,7 +23553,11 @@ app.post('/api/notices', async (req, res) => {
         }
       }
       
-      res.json({ success: true, message: 'Notice created successfully', data: { id: result.insertId, notice_id } });
+      res.json({ 
+        success: true, 
+        message: 'Notice created successfully', 
+        data: { id: result.insertId, notice_id } 
+      });
     });
   } catch (error) {
     console.error('Server error:', error);
@@ -15002,65 +23568,205 @@ app.post('/api/notices', async (req, res) => {
 // =============================================
 // 3. UPDATE NOTICE
 // =============================================
-app.put('/api/notices/:notice_id', (req, res) => {
+// =============================================
+// UPDATE NOTICE - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// UPDATE NOTICE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/notices/:notice_id', (req, res) => {
   const { notice_id } = req.params;
   const {
+    school_id,
     title, description, notice_type, target_audience, role_id,
     department_id, class_id, section_id, session_id, specific_user_id,
     priority, send_email, is_pinned, start_date, end_date, attachment_url,
     status, updated_by
   } = req.body;
   
-  const currentDateTime = getCurrentDateTime();
+  // ✅ Query param se bhi school_id lo (safety)
+  const querySchoolId = req.query.school_id;
+  const finalSchoolId = school_id || querySchoolId;
   
-  const sql = `
-    UPDATE notice_board 
-    SET title = ?, description = ?, notice_type = ?, target_audience = ?,
-        role_id = ?, department_id = ?, class_id = ?, section_id = ?,
-        session_id = ?, specific_user_id = ?, priority = ?, send_email = ?,
-        is_pinned = ?, start_date = ?, end_date = ?, attachment_url = ?,
-        status = ?, updated_at = ?, updated_by = ?
-    WHERE notice_id = ?
-  `;
+  console.log('📝 Updating notice:', { notice_id, school_id: finalSchoolId });
   
-  db.query(sql, [
-    title, description, notice_type, target_audience,
-    role_id, department_id, class_id, section_id, session_id, specific_user_id,
-    priority, send_email, is_pinned, start_date, end_date,
-    attachment_url, status, currentDateTime, updated_by || 'admin',
-    notice_id
-  ], (err) => {
+  // ✅ VALIDATE school_id
+  if (!finalSchoolId) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if notice exists and belongs to this school
+  const checkSql = "SELECT id FROM notice_board WHERE notice_id = ? AND school_id = ?";
+  db.query(checkSql, [notice_id, finalSchoolId], (err, checkResult) => {
     if (err) {
-      console.error('Update error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking notice',
+        error: err.message
+      });
     }
-    res.json({ success: true, message: 'Notice updated successfully' });
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notice not found for this school'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      UPDATE notice_board 
+      SET 
+        title = ?,
+        description = ?,
+        notice_type = ?,
+        target_audience = ?,
+        role_id = ?,
+        department_id = ?,
+        class_id = ?,
+        section_id = ?,
+        session_id = ?,
+        specific_user_id = ?,
+        priority = ?,
+        send_email = ?,
+        is_pinned = ?,
+        start_date = ?,
+        end_date = ?,
+        attachment_url = ?,
+        status = ?,
+        updated_at = ?,
+        updated_by = ?
+      WHERE notice_id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      title,
+      description,
+      notice_type || 'General',
+      target_audience || 'All',
+      role_id || null,
+      department_id || null,
+      class_id || null,
+      section_id || null,
+      session_id || null,
+      specific_user_id || null,
+      priority || 'Normal',
+      send_email || 'No',
+      is_pinned || 'No',
+      start_date || null,
+      end_date || null,
+      attachment_url || null,
+      status || 'Active',
+      currentDateTime,
+      updated_by || 'admin',
+      notice_id,
+      finalSchoolId
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to update notice',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Notice not found or no changes made'
+        });
+      }
+      
+      console.log('✅ Notice updated successfully:', notice_id);
+      res.json({
+        success: true,
+        message: 'Notice updated successfully'
+      });
+    });
   });
 });
 
 // =============================================
 // 4. DELETE NOTICE
 // =============================================
-app.delete('/api/notices/:notice_id', (req, res) => {
+// =============================================
+// DELETE NOTICE - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// DELETE NOTICE - WITH SCHOOL ID (FIXED)
+// =============================================
+app.delete('/erp/notices/:notice_id', (req, res) => {
   const { notice_id } = req.params;
+  const { school_id } = req.query;
   const currentDateTime = getCurrentDateTime();
   
-  const sql = "UPDATE notice_board SET status = 'Inactive', updated_at = ? WHERE notice_id = ?";
+  console.log('🗑️ Deleting notice:', { notice_id, school_id });
   
-  db.query(sql, [currentDateTime, notice_id], (err) => {
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if notice exists and belongs to this school
+  const checkSql = "SELECT id FROM notice_board WHERE notice_id = ? AND school_id = ?";
+  db.query(checkSql, [notice_id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Delete error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking notice',
+        error: err.message
+      });
     }
-    res.json({ success: true, message: 'Notice deleted successfully' });
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Notice not found for this school'
+      });
+    }
+    
+    const sql = "UPDATE notice_board SET status = 'Inactive', updated_at = ? WHERE notice_id = ? AND school_id = ?";
+    
+    db.query(sql, [currentDateTime, notice_id, school_id], (err) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to delete notice',
+          error: err.message
+        });
+      }
+      console.log('✅ Notice deleted successfully:', notice_id);
+      res.json({
+        success: true,
+        message: 'Notice deleted successfully'
+      });
+    });
   });
 });
 
 // =============================================
 // 5. GET NOTICE STATS
 // =============================================
-app.get('/api/notices/stats', (req, res) => {
-  const sql = `
+// =============================================
+// GET NOTICE STATS - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/notices/stats', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching notice stats for school:', school_id);
+  
+  let sql = `
     SELECT 
       COUNT(*) as total_notices,
       SUM(CASE WHEN is_pinned = 'Yes' THEN 1 ELSE 0 END) as pinned,
@@ -15070,13 +23776,31 @@ app.get('/api/notices/stats', (req, res) => {
     FROM notice_board
     WHERE status = 'Active'
   `;
+  const params = [];
   
-  db.query(sql, (err, result) => {
+  if (school_id) {
+    sql += ' AND school_id = ?';
+    params.push(school_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Error fetching stats:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    res.json({ success: true, data: result[0] || { total_notices: 0, pinned: 0, for_all: 0, for_staff: 0, for_students: 0 } });
+    res.json({ 
+      success: true, 
+      data: result[0] || { 
+        total_notices: 0, 
+        pinned: 0, 
+        for_all: 0, 
+        for_staff: 0, 
+        for_students: 0 
+      } 
+    });
   });
 });
 
@@ -15102,6 +23826,7 @@ const generateLiveClassId = async (db) => {
   });
 };
 
+// Helper: Generate Recording ID
 // Helper: Generate Recording ID
 const generateRecordingId = async (db) => {
   return new Promise((resolve, reject) => {
@@ -15143,59 +23868,467 @@ const formatDateOnly = (dateStr) => {
   }
   return dateStr;
 };
-
 // =============================================
-// 1. LIVE CLASSES - FULL CRUD
+// ONLINE CLASS API - WITH SCHOOL ID FILTER (UPDATED)
 // =============================================
 
-// GET all live classes
-app.get('/api/live-classes', (req, res) => {
+// 1. GET LIVE CLASSES - WITH SCHOOL ID
+// =============================================
+// GET LIVE CLASSES - WITH SCHOOL ID (FIXED - NO DUPLICATES)
+// =============================================
+app.get('/erp/live-classes', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching live classes for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ FIXED: INNER JOIN + DISTINCT + GROUP BY
   const sql = `
-    SELECT lc.*, s.subject_name, CONCAT(st.first_name, ' ', st.last_name) as teacher_name
+    SELECT DISTINCT
+      lc.id,
+      lc.class_id,
+      lc.subject_id,
+      lc.teacher_id,
+      lc.school_id,
+      lc.topic,
+      lc.description,
+      lc.date,
+      lc.start_time,
+      lc.end_time,
+      lc.meet_link,
+      lc.meet_password,
+      lc.class_room_id,
+      lc.status,
+      lc.is_recorded,
+      lc.recording_url,
+      lc.students_count,
+      lc.created_at,
+      lc.created_by,
+      lc.updated_at,
+      lc.updated_by,
+      s.subject_name,
+      CONCAT(st.first_name, ' ', st.last_name) as teacher_name
     FROM live_classes lc
-    LEFT JOIN master_subjects s ON lc.subject_id = s.subject_id
-    LEFT JOIN staff st ON lc.teacher_id = st.employee_id
+    INNER JOIN master_subjects s ON lc.subject_id = s.subject_id
+    INNER JOIN staff st ON lc.teacher_id = st.employee_id 
+      AND lc.school_id = st.school_id
+      AND st.status = 'Active'
+    WHERE lc.school_id = ?
+    GROUP BY 
+      lc.id,
+      lc.class_id,
+      lc.subject_id,
+      lc.teacher_id,
+      lc.school_id,
+      lc.topic,
+      lc.description,
+      lc.date,
+      lc.start_time,
+      lc.end_time,
+      lc.meet_link,
+      lc.meet_password,
+      lc.class_room_id,
+      lc.status,
+      lc.is_recorded,
+      lc.recording_url,
+      lc.students_count,
+      lc.created_at,
+      lc.created_by,
+      lc.updated_at,
+      lc.updated_by,
+      s.subject_name,
+      st.first_name,
+      st.last_name
     ORDER BY FIELD(lc.status, 'live', 'scheduled'), lc.date, lc.start_time
   `;
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching live classes:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
     // Format dates
     const formatted = result.map(r => ({
       ...r,
       date: r.date ? new Date(r.date).toISOString().split('T')[0] : null
     }));
+    
+    console.log(`✅ Found ${formatted.length} live classes for school:`, school_id);
     res.json({ success: true, data: formatted });
   });
 });
 
-// ✅ FIXED: GET single live class by class_id or id
-app.get('/api/live-classes/:id', (req, res) => {
-  const { id } = req.params;
-  const sql = "SELECT * FROM live_classes WHERE class_id = ? OR id = ?";
-  db.query(sql, [id, id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (result.length === 0) {
-      return res.status(404).json({ success: false, message: 'Class not found' });
+// 2. GET UPCOMING CLASSES - WITH SCHOOL ID
+// =============================================
+// GET UPCOMING CLASSES - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/upcoming-classes', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching upcoming classes for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT DISTINCT
+      lc.id,
+      lc.class_id,
+      lc.subject_id,
+      lc.teacher_id,
+      lc.school_id,
+      lc.topic,
+      lc.description,
+      lc.date,
+      lc.start_time,
+      lc.end_time,
+      lc.meet_link,
+      lc.meet_password,
+      lc.class_room_id,
+      lc.status,
+      lc.is_recorded,
+      lc.recording_url,
+      lc.students_count,
+      lc.created_at,
+      lc.created_by,
+      lc.updated_at,
+      lc.updated_by,
+      s.subject_name,
+      CONCAT(st.first_name, ' ', st.last_name) as teacher_name
+    FROM live_classes lc
+    INNER JOIN master_subjects s ON lc.subject_id = s.subject_id
+    INNER JOIN staff st ON lc.teacher_id = st.employee_id 
+      AND lc.school_id = st.school_id
+      AND st.status = 'Active'
+    WHERE lc.school_id = ?
+      AND lc.status = 'scheduled' 
+      AND lc.date >= CURDATE()
+    GROUP BY 
+      lc.id,
+      lc.class_id,
+      lc.subject_id,
+      lc.teacher_id,
+      lc.school_id,
+      lc.topic,
+      lc.description,
+      lc.date,
+      lc.start_time,
+      lc.end_time,
+      lc.meet_link,
+      lc.meet_password,
+      lc.class_room_id,
+      lc.status,
+      lc.is_recorded,
+      lc.recording_url,
+      lc.students_count,
+      lc.created_at,
+      lc.created_by,
+      lc.updated_at,
+      lc.updated_by,
+      s.subject_name,
+      st.first_name,
+      st.last_name
+    ORDER BY lc.date, lc.start_time
+    LIMIT 10
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching upcoming classes:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    const formatted = {
-      ...result[0],
-      date: result[0].date ? new Date(result[0].date).toISOString().split('T')[0] : null
-    };
+    
+    const formatted = result.map(r => ({
+      ...r,
+      date: r.date ? new Date(r.date).toISOString().split('T')[0] : null
+    }));
+    
+    console.log(`✅ Found ${formatted.length} upcoming classes`);
     res.json({ success: true, data: formatted });
   });
 });
 
-// POST - Create new live class
-app.post('/api/live-classes', async (req, res) => {
+// 3. GET CLASS RECORDINGS - WITH SCHOOL ID
+// =============================================
+// GET CLASS RECORDINGS - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/class-recordings', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching recordings for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT DISTINCT
+      cr.id,
+      cr.recording_id,
+      cr.subject_id,
+      cr.teacher_id,
+      cr.school_id,
+      cr.topic,
+      cr.description,
+      cr.recording_url,
+      cr.duration,
+      cr.date,
+      cr.status,
+      cr.created_at,
+      cr.created_by,
+      cr.updated_at,
+      cr.updated_by,
+      s.subject_name,
+      CONCAT(st.first_name, ' ', st.last_name) as teacher_name
+    FROM class_recordings cr
+    INNER JOIN master_subjects s ON cr.subject_id = s.subject_id
+    INNER JOIN staff st ON cr.teacher_id = st.employee_id 
+      AND cr.school_id = st.school_id
+      AND st.status = 'Active'
+    WHERE cr.school_id = ?
+      AND cr.status = 'Active'
+    GROUP BY 
+      cr.id,
+      cr.recording_id,
+      cr.subject_id,
+      cr.teacher_id,
+      cr.school_id,
+      cr.topic,
+      cr.description,
+      cr.recording_url,
+      cr.duration,
+      cr.date,
+      cr.status,
+      cr.created_at,
+      cr.created_by,
+      cr.updated_at,
+      cr.updated_by,
+      s.subject_name,
+      st.first_name,
+      st.last_name
+    ORDER BY cr.id DESC
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching recordings:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    const formatted = result.map(r => ({
+      ...r,
+      date: r.date ? new Date(r.date).toISOString().split('T')[0] : null
+    }));
+    
+    console.log(`✅ Found ${formatted.length} recordings`);
+    res.json({ success: true, data: formatted });
+  });
+});
+
+// 4. GET QUIZZES - WITH SCHOOL ID
+// =============================================
+// GET QUIZZES - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/quizzes', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching quizzes for school:', school_id);
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT DISTINCT
+      q.id,
+      q.quiz_id,
+      q.title,
+      q.subject_id,
+      q.teacher_id,
+      q.school_id,
+      q.description,
+      q.date,
+      q.start_time,
+      q.end_time,
+      q.duration_minutes,
+      q.total_marks,
+      q.total_questions,
+      q.passing_marks,
+      q.class_id,
+      q.section_id,
+      q.session_id,
+      q.status,
+      q.created_at,
+      q.created_by,
+      q.updated_at,
+      q.updated_by,
+      s.subject_name,
+      CONCAT(st.first_name, ' ', st.last_name) as teacher_name
+    FROM quizzes q
+    INNER JOIN master_subjects s ON q.subject_id = s.subject_id
+    INNER JOIN staff st ON q.teacher_id = st.employee_id 
+      AND q.school_id = st.school_id
+      AND st.status = 'Active'
+    WHERE q.school_id = ?
+    GROUP BY 
+      q.id,
+      q.quiz_id,
+      q.title,
+      q.subject_id,
+      q.teacher_id,
+      q.school_id,
+      q.description,
+      q.date,
+      q.start_time,
+      q.end_time,
+      q.duration_minutes,
+      q.total_marks,
+      q.total_questions,
+      q.passing_marks,
+      q.class_id,
+      q.section_id,
+      q.session_id,
+      q.status,
+      q.created_at,
+      q.created_by,
+      q.updated_at,
+      q.updated_by,
+      s.subject_name,
+      st.first_name,
+      st.last_name
+    ORDER BY q.id DESC
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching quizzes:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    const formatted = result.map(r => ({
+      ...r,
+      date: r.date ? new Date(r.date).toISOString().split('T')[0] : null
+    }));
+    
+    console.log(`✅ Found ${formatted.length} quizzes`);
+    res.json({ success: true, data: formatted });
+  });
+});
+
+// 5. GET CLASS STATS - WITH SCHOOL ID
+app.get('/erp/class-stats', (req, res) => {
+  const { school_id } = req.query;
+  
+  let totalClassesSql = "SELECT COUNT(*) as total FROM live_classes";
+  let attendedClassesSql = "SELECT COUNT(*) as attended FROM class_attendance WHERE attendance_status = 'Present'";
+  let upcomingClassesSql = "SELECT COUNT(*) as upcoming FROM live_classes WHERE date >= CURDATE() AND status != 'completed'";
+  let totalRecordingsSql = "SELECT COUNT(*) as recordings FROM class_recordings WHERE status = 'Active'";
+  
+  const params = [];
+
+  if (school_id) {
+    totalClassesSql += " WHERE school_id = ?";
+    attendedClassesSql += " AND school_id = ?";
+    upcomingClassesSql += " AND school_id = ?";
+    totalRecordingsSql += " AND school_id = ?";
+    // Push same school_id 4 times
+    for (let i = 0; i < 4; i++) params.push(school_id);
+  }
+
+  // Execute all queries
+  db.query(totalClassesSql, params.length > 0 ? [school_id] : [], (err, totalResult) => {
+    if (err) {
+      console.error('Error fetching stats:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    
+    const totalClasses = totalResult[0]?.total || 0;
+    
+    db.query(attendedClassesSql, params.length > 0 ? [school_id] : [], (err, attendedResult) => {
+      if (err) {
+        console.error('Error fetching attended:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+      
+      const attendedClasses = attendedResult[0]?.attended || 0;
+      
+      db.query(upcomingClassesSql, params.length > 0 ? [school_id] : [], (err, upcomingResult) => {
+        if (err) {
+          console.error('Error fetching upcoming:', err);
+          return res.status(500).json({ success: false, error: err.message });
+        }
+        
+        const upcomingClasses = upcomingResult[0]?.upcoming || 0;
+        
+        db.query(totalRecordingsSql, params.length > 0 ? [school_id] : [], (err, recordingsResult) => {
+          if (err) {
+            console.error('Error fetching recordings:', err);
+            return res.status(500).json({ success: false, error: err.message });
+          }
+          
+          const totalRecordings = recordingsResult[0]?.recordings || 0;
+          const attendanceRate = totalClasses > 0 ? Math.round((attendedClasses / totalClasses) * 100) : 0;
+          
+          res.json({
+            success: true,
+            data: {
+              totalClasses,
+              attendedClasses,
+              attendanceRate,
+              upcomingClasses,
+              totalRecordings
+            }
+          });
+        });
+      });
+    });
+  });
+});
+
+// 6. CREATE LIVE CLASS - WITH SCHOOL ID
+app.post('/erp/live-classes', async (req, res) => {
   const {
-    subject_id, teacher_id, topic, description, date, start_time, end_time, meet_link, status, created_by
+    subject_id, teacher_id, topic, description, date, start_time, end_time, 
+    meet_link, status, created_by, school_id
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
-  const formattedDate = formatDateOnly(date);
+  const formattedDate = date ? new Date(date).toISOString().split('T')[0] : null;
   
   if (!subject_id || !teacher_id || !formattedDate) {
-    return res.status(400).json({ success: false, message: 'Subject, Teacher, and Date are required' });
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Subject, Teacher, and Date are required' 
+    });
   }
   
   try {
@@ -15204,19 +24337,25 @@ app.post('/api/live-classes', async (req, res) => {
     const sql = `
       INSERT INTO live_classes 
       (class_id, subject_id, teacher_id, topic, description, date, start_time, end_time, 
-       meet_link, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       meet_link, status, school_id, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      class_id, subject_id, teacher_id, topic || null, description || null, formattedDate, start_time || null, end_time || null,
-      meet_link || null, status || 'scheduled', currentDateTime, created_by || 'admin'
+      class_id, subject_id, teacher_id, topic || null, description || null, 
+      formattedDate, start_time || null, end_time || null,
+      meet_link || null, status || 'scheduled', school_id || 1, 
+      currentDateTime, created_by || 'admin'
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
-      res.json({ success: true, message: 'Class scheduled successfully', data: { id: result.insertId, class_id } });
+      res.json({ 
+        success: true, 
+        message: 'Class scheduled successfully', 
+        data: { id: result.insertId, class_id } 
+      });
     });
   } catch (error) {
     console.error('Server error:', error);
@@ -15224,260 +24363,459 @@ app.post('/api/live-classes', async (req, res) => {
   }
 });
 
-// PUT - Update live class
-app.put('/api/live-classes/:class_id', (req, res) => {
+// 7. UPDATE LIVE CLASS - WITH SCHOOL ID
+app.put('/erp/live-classes/:class_id', (req, res) => {
   const { class_id } = req.params;
   const {
-    subject_id, teacher_id, topic, description, date, start_time, end_time, meet_link, status, updated_by
+    subject_id, teacher_id, topic, description, date, start_time, end_time, 
+    meet_link, status, updated_by, school_id
   } = req.body;
   
-  console.log('Updating class:', { class_id, subject_id, teacher_id, date, status });
-  
   const currentDateTime = getCurrentDateTime();
-  const formattedDate = formatDateOnly(date);
+  const formattedDate = date ? new Date(date).toISOString().split('T')[0] : null;
   
-  const sql = `
+  let sql = `
     UPDATE live_classes 
     SET subject_id = ?, teacher_id = ?, topic = ?, description = ?, date = ?, 
-        start_time = ?, end_time = ?, meet_link = ?, status = ?, updated_at = ?, updated_by = ?
-    WHERE class_id = ?
+        start_time = ?, end_time = ?, meet_link = ?, status = ?, 
+        updated_at = ?, updated_by = ?
   `;
+  const params = [
+    subject_id, teacher_id, topic, description, formattedDate, 
+    start_time, end_time, meet_link, status, currentDateTime, updated_by || 'admin'
+  ];
   
-  db.query(sql, [
-    subject_id, teacher_id, topic, description, formattedDate, start_time, end_time, meet_link, status,
-    currentDateTime, updated_by || 'admin', class_id
-  ], (err, result) => {
+  // Add WHERE clause with school_id if provided
+  if (school_id) {
+    sql += ' WHERE class_id = ? AND school_id = ?';
+    params.push(class_id, school_id);
+  } else {
+    sql += ' WHERE class_id = ?';
+    params.push(class_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Update error:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
     if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Class not found' });
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Class not found or you do not have permission' 
+      });
     }
     res.json({ success: true, message: 'Class updated successfully' });
   });
 });
 
-// DELETE - Delete live class
-app.delete('/api/live-classes/:class_id', (req, res) => {
+// 8. DELETE LIVE CLASS - WITH SCHOOL ID
+app.delete('/erp/live-classes/:class_id', (req, res) => {
   const { class_id } = req.params;
-  const sql = "DELETE FROM live_classes WHERE class_id = ?";
-  db.query(sql, [class_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
+  const { school_id } = req.query;
+  
+  let sql = "DELETE FROM live_classes WHERE class_id = ?";
+  const params = [class_id];
+  
+  if (school_id) {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('Delete error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Class not found or you do not have permission' 
+      });
+    }
     res.json({ success: true, message: 'Class deleted successfully' });
   });
 });
 
+// 9. CREATE CLASS RECORDING - WITH SCHOOL ID
 // =============================================
-// 2. CLASS RECORDINGS - FULL CRUD
+// CREATE RECORDING - WITH SCHOOL ID (FIXED)
 // =============================================
-
-// GET all recordings
-app.get('/api/class-recordings', (req, res) => {
-  const sql = `
-    SELECT cr.*, s.subject_name, CONCAT(st.first_name, ' ', st.last_name) as teacher_name
-    FROM class_recordings cr
-    LEFT JOIN master_subjects s ON cr.subject_id = s.subject_id
-    LEFT JOIN staff st ON cr.teacher_id = st.employee_id
-    WHERE cr.status = 'Active'
-    ORDER BY cr.id DESC
-  `;
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    // Format dates
-    const formatted = result.map(r => ({
-      ...r,
-      date: r.date ? new Date(r.date).toISOString().split('T')[0] : null
-    }));
-    res.json({ success: true, data: formatted });
-  });
-});
-
-// GET single recording by recording_id or id
-app.get('/api/class-recordings/:id', (req, res) => {
-  const { id } = req.params;
-  const sql = "SELECT * FROM class_recordings WHERE recording_id = ? OR id = ?";
-  db.query(sql, [id, id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (result.length === 0) {
-      return res.status(404).json({ success: false, message: 'Recording not found' });
-    }
-    const formatted = {
-      ...result[0],
-      date: result[0].date ? new Date(result[0].date).toISOString().split('T')[0] : null
-    };
-    res.json({ success: true, data: formatted });
-  });
-});
-
-// POST - Create new recording
-app.post('/api/class-recordings', async (req, res) => {
+app.post('/erp/class-recordings', async (req, res) => {
   const {
-    subject_id, teacher_id, topic, description, recording_url, duration, date, created_by
+    subject_id,
+    teacher_id,
+    topic,
+    description,
+    recording_url,
+    duration,
+    date,
+    created_by,
+    school_id
   } = req.body;
   
-  const currentDateTime = getCurrentDateTime();
-  const formattedDate = formatDateOnly(date);
+  console.log('📝 Creating recording:', { subject_id, topic, school_id });
   
-  if (!subject_id || !recording_url || !topic) {
-    return res.status(400).json({ success: false, message: 'Subject, Topic and Recording URL are required' });
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ VALIDATE required fields
+  if (!subject_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Subject is required' 
+    });
+  }
+  if (!recording_url) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Recording URL is required' 
+    });
+  }
+  if (!topic || !topic.trim()) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Topic is required' 
+    });
   }
   
   try {
     const recording_id = await generateRecordingId(db);
-    const finalDate = formattedDate || new Date().toISOString().split('T')[0];
+    const currentDateTime = getCurrentDateTime();
+    const formattedDate = date ? new Date(date).toISOString().split('T')[0] : new Date().toISOString().split('T')[0];
     
     const sql = `
       INSERT INTO class_recordings 
-      (recording_id, subject_id, teacher_id, topic, description, recording_url, duration, date, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (recording_id, school_id, subject_id, teacher_id, topic, description, 
+       recording_url, duration, date, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      recording_id, subject_id, teacher_id || null, topic, description || null, recording_url, duration || 0, finalDate,
-      'Active', currentDateTime, created_by || 'admin'
+      recording_id,
+      school_id,
+      subject_id,
+      teacher_id || null,
+      topic.trim(),
+      description || null,
+      recording_url.trim(),
+      duration || 0,
+      formattedDate,
+      'Active',
+      currentDateTime,
+      created_by || 'admin'
     ], (err, result) => {
       if (err) {
-        console.error('Insert error:', err);
-        return res.status(500).json({ success: false, error: err.message });
+        console.error('❌ Insert error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
       }
-      res.json({ success: true, message: 'Recording added successfully', data: { id: result.insertId, recording_id } });
+      
+      console.log('✅ Recording created successfully, ID:', result.insertId);
+      res.json({ 
+        success: true, 
+        message: 'Recording added successfully', 
+        data: { 
+          id: result.insertId, 
+          recording_id: recording_id,
+          school_id: school_id
+        } 
+      });
     });
   } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error('❌ Server error:', error);
+    res.status(500).json({ 
+      success: false, 
+      error: error.message 
+    });
   }
 });
 
-// PUT - Update recording
-app.put('/api/class-recordings/:recording_id', (req, res) => {
+// =============================================
+// UPDATE RECORDING - WITH SCHOOL ID (FIXED)
+// =============================================
+app.put('/erp/class-recordings/:recording_id', (req, res) => {
   const { recording_id } = req.params;
   const {
-    subject_id, teacher_id, topic, description, recording_url, duration, date, updated_by
+    subject_id,
+    teacher_id,
+    topic,
+    description,
+    recording_url,
+    duration,
+    date,
+    status,
+    updated_by,
+    school_id
   } = req.body;
   
-  console.log('Updating recording:', { recording_id, subject_id, topic, recording_url });
+  console.log('📝 Updating recording:', { recording_id, school_id });
   
-  const currentDateTime = getCurrentDateTime();
-  const formattedDate = formatDateOnly(date);
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
   
-  const sql = `
-    UPDATE class_recordings 
-    SET subject_id = ?, teacher_id = ?, topic = ?, description = ?, recording_url = ?, 
-        duration = ?, date = ?, updated_at = ?, updated_by = ?
-    WHERE recording_id = ?
-  `;
-  
-  db.query(sql, [
-    subject_id, teacher_id, topic, description, recording_url, duration || 0, formattedDate,
-    currentDateTime, updated_by || 'admin', recording_id
-  ], (err, result) => {
+  // ✅ Check if recording exists and belongs to this school
+  const checkSql = "SELECT id FROM class_recordings WHERE recording_id = ? AND school_id = ?";
+  db.query(checkSql, [recording_id, school_id], (err, checkResult) => {
     if (err) {
-      console.error('Update error:', err);
-      return res.status(500).json({ success: false, error: err.message });
+      console.error('❌ Check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
     }
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Recording not found' });
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Recording not found for this school' 
+      });
     }
-    res.json({ success: true, message: 'Recording updated successfully' });
+    
+    const currentDateTime = getCurrentDateTime();
+    const formattedDate = date ? new Date(date).toISOString().split('T')[0] : null;
+    
+    const sql = `
+      UPDATE class_recordings 
+      SET 
+        subject_id = ?,
+        teacher_id = ?,
+        topic = ?,
+        description = ?,
+        recording_url = ?,
+        duration = ?,
+        date = ?,
+        status = ?,
+        updated_at = ?,
+        updated_by = ?
+      WHERE recording_id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [
+      subject_id,
+      teacher_id || null,
+      topic,
+      description || null,
+      recording_url,
+      duration || 0,
+      formattedDate,
+      status || 'Active',
+      currentDateTime,
+      updated_by || 'admin',
+      recording_id,
+      school_id
+    ], (err, result) => {
+      if (err) {
+        console.error('❌ Update error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({ 
+          success: false, 
+          message: 'Recording not found or no changes made' 
+        });
+      }
+      
+      console.log('✅ Recording updated successfully:', recording_id);
+      res.json({ 
+        success: true, 
+        message: 'Recording updated successfully' 
+      });
+    });
   });
 });
 
-// DELETE - Delete recording
-app.delete('/api/class-recordings/:recording_id', (req, res) => {
+
+// =============================================
+// DELETE RECORDING - WITH SCHOOL ID (FIXED)
+// =============================================
+app.delete('/erp/class-recordings/:recording_id', (req, res) => {
   const { recording_id } = req.params;
-  const sql = "DELETE FROM class_recordings WHERE recording_id = ?";
-  db.query(sql, [recording_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    res.json({ success: true, message: 'Recording deleted successfully' });
-  });
-});
-
-// =============================================
-// 3. QUIZZES - FULL CRUD (FIXED)
-// =============================================
-
-// GET all quizzes
-app.get('/api/quizzes', (req, res) => {
-  const sql = `
-    SELECT q.*, s.subject_name, CONCAT(st.first_name, ' ', st.last_name) as teacher_name
-    FROM quizzes q
-    LEFT JOIN master_subjects s ON q.subject_id = s.subject_id
-    LEFT JOIN staff st ON q.teacher_id = st.employee_id
-    ORDER BY q.id DESC
-  `;
-  db.query(sql, (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    // Format dates
-    const formatted = result.map(r => ({
-      ...r,
-      date: r.date ? new Date(r.date).toISOString().split('T')[0] : null
-    }));
-    res.json({ success: true, data: formatted });
-  });
-});
-
-// GET single quiz
-app.get('/api/quizzes/:id', (req, res) => {
-  const { id } = req.params;
-  const sql = "SELECT * FROM quizzes WHERE quiz_id = ? OR id = ?";
-  db.query(sql, [id, id], (err, result) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
-    if (result.length === 0) {
-      return res.status(404).json({ success: false, message: 'Quiz not found' });
-    }
-    const formatted = {
-      ...result[0],
-      date: result[0].date ? new Date(result[0].date).toISOString().split('T')[0] : null
-    };
-    res.json({ success: true, data: formatted });
-  });
-});
-
-// POST - Create new quiz
-app.post('/api/quizzes', async (req, res) => {
-  console.log('📥 Quiz create request body:', req.body);
+  const { school_id } = req.query;
   
+  console.log('🗑️ Deleting recording:', { recording_id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  // ✅ Check if recording exists and belongs to this school
+  const checkSql = "SELECT id FROM class_recordings WHERE recording_id = ? AND school_id = ?";
+  db.query(checkSql, [recording_id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (checkResult.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Recording not found for this school' 
+      });
+    }
+    
+    // ✅ Soft delete - update status to Inactive
+    const currentDateTime = getCurrentDateTime();
+    const sql = `
+      UPDATE class_recordings 
+      SET status = 'Inactive', updated_at = ? 
+      WHERE recording_id = ? AND school_id = ?
+    `;
+    
+    db.query(sql, [currentDateTime, recording_id, school_id], (err, result) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      
+      console.log('✅ Recording deleted successfully:', recording_id);
+      res.json({ 
+        success: true, 
+        message: 'Recording deleted successfully' 
+      });
+    });
+  });
+});
+
+
+// =============================================
+// GET SINGLE RECORDING - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/class-recordings/:recording_id', (req, res) => {
+  const { recording_id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching recording:', { recording_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT DISTINCT
+      cr.*,
+      s.subject_name,
+      CONCAT(st.first_name, ' ', st.last_name) as teacher_name
+    FROM class_recordings cr
+    INNER JOIN master_subjects s ON cr.subject_id = s.subject_id
+    INNER JOIN staff st ON cr.teacher_id = st.employee_id 
+      AND cr.school_id = st.school_id
+      AND st.status = 'Active'
+    WHERE cr.recording_id = ? AND cr.school_id = ?
+  `;
+  
+  db.query(sql, [recording_id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching recording:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Recording not found' 
+      });
+    }
+    
+    const recording = result[0];
+    recording.date = recording.date ? new Date(recording.date).toISOString().split('T')[0] : null;
+    
+    res.json({ success: true, data: recording });
+  });
+});
+
+// 10. CREATE QUIZ - WITH SCHOOL ID
+// 10. CREATE QUIZ - WITH SCHOOL ID (FIXED)
+// 10. CREATE QUIZ - WITH SCHOOL ID (FIXED)
+app.post('/erp/quizzes', async (req, res) => {
   const {
     title, subject_id, teacher_id, description, date, start_time, end_time,
     duration_minutes, total_marks, total_questions, passing_marks,
-    class_id, section_id, session_id, status, created_by
+    class_id, section_id, session_id, status, created_by, school_id
   } = req.body;
   
   const currentDateTime = getCurrentDateTime();
-  const formattedDate = formatDateOnly(date);
+  const formattedDate = date ? new Date(date).toISOString().split('T')[0] : null;
   
   if (!title || !subject_id || !formattedDate) {
     return res.status(400).json({ 
       success: false, 
-      message: 'Title, Subject and Date are required',
-      received: { title, subject_id, date: formattedDate }
+      message: 'Title, Subject and Date are required' 
     });
   }
   
   try {
     const quiz_id = await generateQuizId(db);
-    console.log('Generated quiz_id:', quiz_id);
     
+    // ✅ FIXED: Added created_by to the column list and VALUES
     const sql = `
       INSERT INTO quizzes 
       (quiz_id, title, subject_id, teacher_id, description, date, start_time, end_time,
        duration_minutes, total_marks, total_questions, passing_marks, class_id, section_id,
-       session_id, status, created_at, created_by) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       session_id, school_id, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     
     db.query(sql, [
-      quiz_id, title, subject_id, teacher_id || null, description || null, formattedDate, start_time || null, end_time || null,
-      duration_minutes || 30, total_marks || 20, total_questions || 10, passing_marks || 10,
-      class_id || null, section_id || null, session_id || null,
-      status || 'scheduled', currentDateTime, created_by || 'admin'
+      quiz_id, 
+      title, 
+      subject_id, 
+      teacher_id || null, 
+      description || null, 
+      formattedDate, 
+      start_time || null, 
+      end_time || null,
+      duration_minutes || 30, 
+      total_marks || 20, 
+      total_questions || 10, 
+      passing_marks || 10, 
+      class_id || null, 
+      section_id || null, 
+      session_id || null, 
+      school_id || 1, 
+      status || 'scheduled', 
+      currentDateTime, 
+      created_by || 'admin'  
     ], (err, result) => {
       if (err) {
         console.error('Insert error:', err);
         return res.status(500).json({ success: false, error: err.message });
       }
-      console.log('✅ Quiz inserted successfully, ID:', result.insertId);
-      res.json({ success: true, message: 'Quiz scheduled successfully', data: { id: result.insertId, quiz_id } });
+      res.json({ 
+        success: true, 
+        message: 'Quiz scheduled successfully', 
+        data: { id: result.insertId, quiz_id } 
+      });
     });
   } catch (error) {
     console.error('Server error:', error);
@@ -15485,60 +24823,88 @@ app.post('/api/quizzes', async (req, res) => {
   }
 });
 
-// PUT - Update quiz
-app.put('/api/quizzes/:quiz_id', (req, res) => {
+// 11. UPDATE QUIZ - WITH SCHOOL ID
+app.put('/erp/quizzes/:quiz_id', (req, res) => {
   const { quiz_id } = req.params;
   const {
     title, subject_id, teacher_id, description, date, start_time, end_time,
     duration_minutes, total_marks, total_questions, passing_marks,
-    class_id, section_id, session_id, status, updated_by
+    class_id, section_id, session_id, status, updated_by, school_id
   } = req.body;
   
-  console.log('Updating quiz:', { quiz_id, title, subject_id, date });
-  
   const currentDateTime = getCurrentDateTime();
-  const formattedDate = formatDateOnly(date);
+  const formattedDate = date ? new Date(date).toISOString().split('T')[0] : null;
   
-  const sql = `
+  let sql = `
     UPDATE quizzes 
     SET title = ?, subject_id = ?, teacher_id = ?, description = ?, date = ?,
         start_time = ?, end_time = ?, duration_minutes = ?, total_marks = ?,
         total_questions = ?, passing_marks = ?, class_id = ?, section_id = ?,
         session_id = ?, status = ?, updated_at = ?, updated_by = ?
-    WHERE quiz_id = ?
   `;
-  
-  db.query(sql, [
+  const params = [
     title, subject_id, teacher_id, description, formattedDate, start_time, end_time,
     duration_minutes, total_marks, total_questions, passing_marks,
-    class_id, section_id, session_id, status,
-    currentDateTime, updated_by || 'admin', quiz_id
-  ], (err, result) => {
+    class_id, section_id, session_id, status, currentDateTime, updated_by || 'admin'
+  ];
+  
+  if (school_id) {
+    sql += ' WHERE quiz_id = ? AND school_id = ?';
+    params.push(quiz_id, school_id);
+  } else {
+    sql += ' WHERE quiz_id = ?';
+    params.push(quiz_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
     if (err) {
       console.error('Update error:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
     if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Quiz not found' });
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Quiz not found or you do not have permission' 
+      });
     }
     res.json({ success: true, message: 'Quiz updated successfully' });
   });
 });
 
-// DELETE - Delete quiz
-app.delete('/api/quizzes/:quiz_id', (req, res) => {
+// 12. DELETE QUIZ - WITH SCHOOL ID
+app.delete('/erp/quizzes/:quiz_id', (req, res) => {
   const { quiz_id } = req.params;
-  const sql = "DELETE FROM quizzes WHERE quiz_id = ?";
-  db.query(sql, [quiz_id], (err) => {
-    if (err) return res.status(500).json({ success: false, error: err.message });
+  const { school_id } = req.query;
+  
+  let sql = "DELETE FROM quizzes WHERE quiz_id = ?";
+  const params = [quiz_id];
+  
+  if (school_id) {
+    sql += " AND school_id = ?";
+    params.push(school_id);
+  }
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('Delete error:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ 
+        success: false, 
+        message: 'Quiz not found or you do not have permission' 
+      });
+    }
     res.json({ success: true, message: 'Quiz deleted successfully' });
   });
 });
 
+console.log('✅ Online Class APIs with School ID filter loaded');
+
 // =============================================
 // 4. CLASS STATS
 // =============================================
-app.get('/api/class-stats', (req, res) => {
+app.get('/erp/class-stats', (req, res) => {
   const sql = `
     SELECT 
       (SELECT COUNT(*) FROM live_classes) as totalClasses,
@@ -15554,7 +24920,7 @@ app.get('/api/class-stats', (req, res) => {
 });
 
 // GET upcoming classes
-app.get('/api/upcoming-classes', (req, res) => {
+app.get('/erp/upcoming-classes', (req, res) => {
   const sql = `
     SELECT lc.*, s.subject_name, CONCAT(st.first_name, ' ', st.last_name) as teacher_name
     FROM live_classes lc
@@ -15582,21 +24948,39 @@ console.log('✅ All APIs loaded successfully');
 // =============================================
 // SESSION FEE REPORT API (Full Session - No Month/Year)
 // =============================================
-app.get('/fee-session-report', (req, res) => {
-  const { class_id, section_id, session_id } = req.query;
-  
+// =============================================
+// SESSION FEE REPORT - FIXED (No sr.father_name)
+// =============================================
+app.get('/erp/fee-session-report', (req, res) => {
+  const { class_id, section_id, session_id, school_id } = req.query;
+
+  console.log('📊 Session Fee Report Request:', { class_id, section_id, session_id, school_id });
+
   if (!class_id || !section_id || !session_id) {
     return res.status(400).json({ 
       success: false, 
       message: 'Class, Section and Session are required' 
     });
   }
-  
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  // ✅ FIXED: Removed sr.father_name - using spd.father_name instead
   const sql = `
     SELECT 
       sr.student_id,
       sr.student_name,
       sr.father_name,
+      sr.joining_date,
+      sr.registration_id,
+      sr.admission_No,
+      spd.father_name as father_name,
+      spd.mother_name,
       sd.class_roll_number,
       cm.class_name,
       sm.section_name,
@@ -15607,12 +24991,14 @@ app.get('/fee-session-report', (req, res) => {
       COALESCE(SUM(fd.paid_fee), 0) as paid_fee,
       COALESCE(SUM(fd.due_fee), 0) as due_fee,
       CASE 
-        WHEN COALESCE(SUM(fd.due_fee), 0) <= 0 THEN 'Paid'
-        WHEN COALESCE(SUM(fd.paid_fee), 0) > 0 THEN 'Partial'
+        WHEN COALESCE(SUM(fd.due_fee), 0) <= 0 AND COALESCE(SUM(fd.paid_fee), 0) > 0 THEN 'Paid'
+        WHEN COALESCE(SUM(fd.paid_fee), 0) > 0 AND COALESCE(SUM(fd.due_fee), 0) > 0 THEN 'Partial'
+        WHEN COALESCE(SUM(fd.paid_fee), 0) = 0 AND COALESCE(SUM(fd.due_fee), 0) > 0 THEN 'Not Paid'
         ELSE 'Not Paid'
       END as status
     FROM student_registration sr
-    INNER JOIN student_details sd ON sr.student_id = sd.student_id
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id AND sr.school_id = spd.school_id
     LEFT JOIN class_master cm ON sd.class_id = cm.class_id
     LEFT JOIN section_master sm ON sd.section_id = sm.section_id
     LEFT JOIN master_session sess ON sd.session_id = sess.session_id
@@ -15623,19 +25009,27 @@ app.get('/fee-session-report', (req, res) => {
     WHERE sd.class_id = ? 
       AND sd.section_id = ? 
       AND sd.session_id = ?
+      AND sr.school_id = ?
       AND sr.status = 'Active'
-    GROUP BY sr.student_id, sr.student_name, sr.father_name, sd.class_roll_number, cm.class_name, sm.section_name, sess.session_name
+      AND sd.status = 'Active'
+    GROUP BY sr.student_id, sr.student_name, sr.joining_date, sr.registration_id, sr.admission_No,
+             spd.father_name, spd.mother_name, sd.class_roll_number, 
+             cm.class_name, sm.section_name, sess.session_name
     ORDER BY sd.class_roll_number ASC
   `;
-  
-  db.query(sql, [class_id, section_id, session_id], (err, result) => {
+
+  const params = [class_id, section_id, session_id, school_id];
+
+  db.query(sql, params, (err, result) => {
     if (err) {
-      console.error('Error fetching session report:', err);
+      console.error('❌ Error fetching session report:', err);
       return res.status(500).json({ 
         success: false, 
         error: err.message 
       });
     }
+
+    console.log(`✅ Found ${result.length} students for session report`);
     res.json({ success: true, data: result });
   });
 });
@@ -15646,7 +25040,7 @@ console.log('✅ Session Fee Report API loaded');
 // =============================================
 // STAFF MONTHLY ATTENDANCE REPORT
 // =============================================
-app.get('/staff-monthly-attendance-report', (req, res) => {
+app.get('/erp/staff-monthly-attendance-report', (req, res) => {
   const { month, year, employee_id } = req.query;
   
   // If month/year not provided, use current month
@@ -15731,7 +25125,7 @@ app.get('/staff-monthly-attendance-report', (req, res) => {
 // =============================================
 // STAFF MONTHLY ATTENDANCE REPORT
 // =============================================
-app.get('/staff-monthly-attendance-report', (req, res) => {
+app.get('/erp/staff-monthly-attendance-report', (req, res) => {
   const { month, year, employee_id } = req.query;
   
   // If month/year not provided, use current month
@@ -15816,7 +25210,7 @@ app.get('/staff-monthly-attendance-report', (req, res) => {
 // =============================================
 // GET ALL SCHOOL STAFF BY ROLES (Principal, Vice Principal, Manager)
 // =============================================
-app.get('/api/school-staff-by-roles', (req, res) => {
+app.get('/erp/school-staff-by-roles', (req, res) => {
   // Principal (ROL0003), Vice Principal (ROL0005), Manager (ROL0004)
   const sql = `
     SELECT 
@@ -15885,7 +25279,7 @@ app.get('/api/school-staff-by-roles', (req, res) => {
 // =============================================
 // AUTO UPDATE SCHOOL PROFILE FROM STAFF ROLES
 // =============================================
-app.post('/api/auto-update-school-profile', async (req, res) => {
+app.post('/erp/auto-update-school-profile', async (req, res) => {
   const currentDateTime = getCurrentDateTime();
   
   try {
@@ -15977,6 +25371,5204 @@ app.post('/api/auto-update-school-profile', async (req, res) => {
   }
 });
 
-app.listen(PORT, '0.0.0.0', function () {
-  console.log(`🚀 Server running on port ${PORT}`);
+
+//today working my 
+
+// =========================
+// QUALIFICATION MASTER API
+// =========================
+
+// GET all qualifications
+app.get('/erp/qualifications', function (req, res) {
+  const sql = "SELECT * FROM master_qualification ORDER BY id DESC";
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching qualifications:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching qualifications',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result
+    });
+  });
 });
+
+// GET single qualification by ID
+app.get('/erp/qualifications/:id', function (req, res) {
+  const id = req.params.id;
+  const sql = "SELECT * FROM master_qualification WHERE id = ?";
+  
+  db.query(sql, [id], function (err, result) {
+    if (err) {
+      console.error('Error fetching qualification:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching qualification',
+        error: err.message
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Qualification not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// POST - Create new qualification with unique ID
+app.post('/erp/qualifications', async function (req, res) {
+  const {
+    school_id,
+    qualification_name,
+    status,
+    created_by
+  } = req.body;
+  
+  // Validation
+  if (!qualification_name || !qualification_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Qualification name is required'
+    });
+  }
+  
+  try {
+    // Generate unique qualification ID (QLF0001, QLF0002, etc.)
+    const qualification_id = await generateQualificationId(db);
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      INSERT INTO master_qualification
+      (school_id, master_qualification_id, qualification_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(
+      sql,
+      [school_id || 1, qualification_id, qualification_name.trim(), status || 'Active', currentDateTime, created_by || 'admin'],
+      function (err, result) {
+        if (err) {
+          console.error('Insert error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Insert failed',
+            error: err.message
+          });
+        }
+        
+        res.json({
+          success: true,
+          message: 'Qualification added successfully',
+          data: {
+            id: result.insertId,
+            master_qualification_id: qualification_id,
+            qualification_name: qualification_name
+          }
+        });
+      }
+    );
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// Helper function to generate Qualification ID
+async function generateQualificationId(db) {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT master_qualification_id FROM master_qualification ORDER BY id DESC LIMIT 1";
+    
+    db.query(sql, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      
+      let nextNumber = 1;
+      if (result && result.length > 0 && result[0].master_qualification_id) {
+        const lastId = result[0].master_qualification_id;
+        const match = lastId.match(/^QLF(\d+)$/);
+        if (match) {
+          nextNumber = parseInt(match[1]) + 1;
+        }
+      }
+      
+      const paddedNumber = nextNumber.toString().padStart(4, '0');
+      resolve(`QLF${paddedNumber}`);
+    });
+  });
+}
+
+// PUT - Update qualification
+app.put('/erp/qualifications/:id', function (req, res) {
+  const id = req.params.id;
+  const {
+    qualification_name,
+    status,
+    updated_by
+  } = req.body;
+  
+  // Validation
+  if (!qualification_name || !qualification_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Qualification name is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE master_qualification
+    SET
+      qualification_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ?
+  `;
+  
+  db.query(
+    sql,
+    [qualification_name.trim(), status || 'Active', updated_by || 'admin', currentDateTime, id],
+    function (err, result) {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Qualification not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Qualification updated successfully',
+        data: result
+      });
+    }
+  );
+});
+
+// DELETE - Delete qualification
+// =============================================
+// QUALIFICATION DELETE - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// QUALIFICATION DELETE - SIMPLIFIED (WORKING)
+// =============================================
+app.delete('/erp/qualifications/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  const currentDateTime = getCurrentDateTime();
+
+  console.log('🗑️ Deleting qualification:', { id, school_id });
+
+  // Check if qualification exists
+  const checkSql = "SELECT * FROM master_qualification WHERE id = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking qualification',
+        error: err.message
+      });
+    }
+
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Qualification not found'
+      });
+    }
+
+    // ✅ SOFT DELETE - Update status to Inactive
+    const deleteSql = `
+      UPDATE master_qualification 
+      SET status = 'Inactive', 
+          updated_at = ?, 
+          updated_by = 'admin' 
+      WHERE id = ?
+    `;
+
+    db.query(deleteSql, [currentDateTime, id], (err, result) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Delete failed',
+          error: err.message
+        });
+      }
+
+      console.log('✅ Qualification deleted successfully, ID:', id);
+      res.json({
+        success: true,
+        message: 'Qualification deleted successfully'
+      });
+    });
+  });
+});
+
+// GET qualification summary with counts
+app.get('/erp/qualifications-summary', function (req, res) {
+  const sql = `
+    SELECT 
+      COUNT(*) as total_qualifications,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_qualifications,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_qualifications
+    FROM master_qualification
+  `;
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching qualification summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { total_qualifications: 0, active_qualifications: 0, inactive_qualifications: 0 }
+    });
+  });
+});
+
+console.log('✅ Qualification Master APIs loaded successfully');
+
+
+// =========================
+// OCCUPATION MASTER API
+// =========================
+
+// GET all occupations
+app.get('/erp/occupations', function (req, res) {
+  const sql = "SELECT * FROM master_occupation ORDER BY id DESC";
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching occupations:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching occupations',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+});
+
+// GET single occupation by ID
+app.get('/erp/occupations/:id', function (req, res) {
+  const id = req.params.id;
+  const sql = "SELECT * FROM master_occupation WHERE id = ?";
+  
+  db.query(sql, [id], function (err, result) {
+    if (err) {
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching occupation',
+        error: err.message
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Occupation not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// POST - Create new occupation with unique ID
+app.post('/erp/occupations', async function (req, res) {
+  const {
+    school_id,
+    occupation_name,
+    status,
+    created_by
+  } = req.body;
+  
+  if (!occupation_name || !occupation_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Occupation name is required'
+    });
+  }
+  
+  try {
+    const occupation_id = await generateOccupationId(db);
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      INSERT INTO master_occupation
+      (school_id, master_occupation_id, occupation_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(
+      sql,
+      [school_id || 1, occupation_id, occupation_name.trim(), status || 'Active', currentDateTime, created_by || 'admin'],
+      function (err, result) {
+        if (err) {
+          console.error('Insert error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Insert failed',
+            error: err.message
+          });
+        }
+        
+        res.json({
+          success: true,
+          message: 'Occupation added successfully',
+          data: {
+            id: result.insertId,
+            master_occupation_id: occupation_id,
+            occupation_name: occupation_name
+          }
+        });
+      }
+    );
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// Helper function to generate Occupation ID
+async function generateOccupationId(db) {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT master_occupation_id FROM master_occupation ORDER BY id DESC LIMIT 1";
+    
+    db.query(sql, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      
+      let nextNumber = 1;
+      if (result && result.length > 0 && result[0].master_occupation_id) {
+        const lastId = result[0].master_occupation_id;
+        const match = lastId.match(/^OCC(\d+)$/);
+        if (match) {
+          nextNumber = parseInt(match[1]) + 1;
+        }
+      }
+      
+      const paddedNumber = nextNumber.toString().padStart(4, '0');
+      resolve(`OCC${paddedNumber}`);
+    });
+  });
+}
+
+// PUT - Update occupation
+app.put('/erp/occupations/:id', function (req, res) {
+  const id = req.params.id;
+  const {
+    occupation_name,
+    status,
+    updated_by
+  } = req.body;
+  
+  if (!occupation_name || !occupation_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Occupation name is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE master_occupation
+    SET
+      occupation_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ?
+  `;
+  
+  db.query(
+    sql,
+    [occupation_name.trim(), status || 'Active', updated_by || 'admin', currentDateTime, id],
+    function (err, result) {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Occupation not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Occupation updated successfully'
+      });
+    }
+  );
+});
+
+// DELETE - Delete occupation
+
+// =============================================
+// OCCUPATION DELETE - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// OCCUPATION DELETE - FIXED (No occupation_id in staff table)
+// =============================================
+// =============================================
+// OCCUPATION DELETE - SIMPLE VERSION
+// =============================================
+// =============================================
+// OCCUPATION DELETE - WITH SCHOOL ID (FIXED)
+// =============================================
+// =============================================
+// OCCUPATION DELETE - CLEAN VERSION
+// =============================================
+app.delete('/erp/occupations/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  const currentDateTime = getCurrentDateTime();
+
+  console.log('🗑️ Deleting occupation:', { id, school_id });
+
+  // Check if occupation exists
+  const checkSql = "SELECT * FROM master_occupation WHERE id = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking occupation',
+        error: err.message
+      });
+    }
+
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Occupation not found'
+      });
+    }
+
+    // ✅ SOFT DELETE - Update status to Inactive
+    const deleteSql = `
+      UPDATE master_occupation 
+      SET status = 'Inactive', 
+          updated_at = ?, 
+          updated_by = 'admin' 
+      WHERE id = ?
+    `;
+
+    db.query(deleteSql, [currentDateTime, id], (err, result) => {
+      if (err) {
+        console.error('❌ Delete error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Delete failed',
+          error: err.message
+        });
+      }
+
+      console.log('✅ Occupation deleted successfully, ID:', id);
+      res.json({
+        success: true,
+        message: 'Occupation deleted successfully'
+      });
+    });
+  });
+});
+
+// GET occupation summary with counts
+app.get('/erp/occupations-summary', function (req, res) {
+  const sql = `
+    SELECT 
+      COUNT(*) as total_occupations,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_occupations,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_occupations
+    FROM master_occupation
+  `;
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching occupation summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { total_occupations: 0, active_occupations: 0, inactive_occupations: 0 }
+    });
+  });
+});
+
+console.log('✅ Occupation Master APIs loaded successfully');
+
+// =========================
+// GUARDIAN RELATION MASTER API
+// =========================
+
+// GET all guardian relations
+app.get('/erp/guardian-relations', function (req, res) {
+  const sql = "SELECT * FROM master_gardian_relatation ORDER BY id DESC";
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching guardian relations:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching guardian relations',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+});
+
+// GET single guardian relation by ID
+app.get('/erp/guardian-relations/:id', function (req, res) {
+  const id = req.params.id;
+  const sql = "SELECT * FROM master_gardian_relatation WHERE id = ?";
+  
+  db.query(sql, [id], function (err, result) {
+    if (err) {
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching guardian relation',
+        error: err.message
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Guardian relation not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// POST - Create new guardian relation with unique ID
+app.post('/erp/guardian-relations', async function (req, res) {
+  const {
+    school_id,
+    gardian_relatation_name,
+    status,
+    created_by
+  } = req.body;
+  
+  if (!gardian_relatation_name || !gardian_relatation_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Guardian relation name is required'
+    });
+  }
+  
+  try {
+    const relation_id = await generateGuardianRelationId(db);
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      INSERT INTO master_gardian_relatation
+      (school_id, master_gardian_relatation_id, gardian_relatation_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(
+      sql,
+      [school_id || 1, relation_id, gardian_relatation_name.trim(), status || 'Active', currentDateTime, created_by || 'admin'],
+      function (err, result) {
+        if (err) {
+          console.error('Insert error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Insert failed',
+            error: err.message
+          });
+        }
+        
+        res.json({
+          success: true,
+          message: 'Guardian relation added successfully',
+          data: {
+            id: result.insertId,
+            master_gardian_relatation_id: relation_id,
+            gardian_relatation_name: gardian_relatation_name
+          }
+        });
+      }
+    );
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// Helper function to generate Guardian Relation ID
+async function generateGuardianRelationId(db) {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT master_gardian_relatation_id FROM master_gardian_relatation ORDER BY id DESC LIMIT 1";
+    
+    db.query(sql, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      
+      let nextNumber = 1;
+      if (result && result.length > 0 && result[0].master_gardian_relatation_id) {
+        const lastId = result[0].master_gardian_relatation_id;
+        const match = lastId.match(/^GRL(\d+)$/);
+        if (match) {
+          nextNumber = parseInt(match[1]) + 1;
+        }
+      }
+      
+      const paddedNumber = nextNumber.toString().padStart(4, '0');
+      resolve(`GRL${paddedNumber}`);
+    });
+  });
+}
+
+// PUT - Update guardian relation
+app.put('/erp/guardian-relations/:id', function (req, res) {
+  const id = req.params.id;
+  const {
+    gardian_relatation_name,
+    status,
+    updated_by
+  } = req.body;
+  
+  if (!gardian_relatation_name || !gardian_relatation_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Guardian relation name is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE master_gardian_relatation
+    SET
+      gardian_relatation_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ?
+  `;
+  
+  db.query(
+    sql,
+    [gardian_relatation_name.trim(), status || 'Active', updated_by || 'admin', currentDateTime, id],
+    function (err, result) {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Guardian relation not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Guardian relation updated successfully'
+      });
+    }
+  );
+});
+
+// DELETE - Delete guardian relation
+// =============================================
+// GUARDIAN RELATION DELETE - FIXED
+// =============================================
+app.delete('/erp/guardian-relations/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  const currentDateTime = getCurrentDateTime();
+
+  console.log('🗑️ Deleting guardian relation:', { id, school_id });
+
+  // Check if guardian relation exists
+  const checkSql = "SELECT * FROM master_gardian_relatation WHERE id = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking guardian relation',
+        error: err.message
+      });
+    }
+
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Guardian relation not found'
+      });
+    }
+
+    // Check if used in student registration
+    const checkStudentSql = "SELECT COUNT(*) as count FROM student_registration WHERE guardian_relation_id = ? OR guardian_relation = ?";
+    db.query(checkStudentSql, [id, id], (err, studentResult) => {
+      if (err) {
+        console.error('❌ Student check error:', err);
+        // If column doesn't exist, skip check
+        if (err.code === 'ER_BAD_FIELD_ERROR') {
+          console.log('⚠️ Student table does not have guardian relation column, skipping check');
+          proceedDelete();
+        } else {
+          return res.status(500).json({
+            success: false,
+            message: 'Error checking student usage',
+            error: err.message
+          });
+        }
+      } else {
+        if (studentResult && studentResult[0] && studentResult[0].count > 0) {
+          return res.status(400).json({
+            success: false,
+            message: `Cannot delete: This guardian relation is used by ${studentResult[0].count} student(s)`
+          });
+        }
+        proceedDelete();
+      }
+    });
+
+    function proceedDelete() {
+      // ✅ SOFT DELETE - Update status to Inactive
+      const deleteSql = `
+        UPDATE master_gardian_relatation 
+        SET status = 'Inactive', 
+            updated_at = ?, 
+            updated_by = 'admin' 
+        WHERE id = ?
+      `;
+
+      db.query(deleteSql, [currentDateTime, id], (err, result) => {
+        if (err) {
+          console.error('❌ Delete error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Delete failed',
+            error: err.message
+          });
+        }
+
+        console.log('✅ Guardian relation deleted successfully, ID:', id);
+        res.json({
+          success: true,
+          message: 'Guardian relation deleted successfully'
+        });
+      });
+    }
+  });
+});
+
+// GET guardian relation summary with counts
+app.get('/erp/guardian-relations-summary', function (req, res) {
+  const sql = `
+    SELECT 
+      COUNT(*) as total_relations,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_relations,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_relations
+    FROM master_gardian_relatation
+  `;
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching guardian relation summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { total_relations: 0, active_relations: 0, inactive_relations: 0 }
+    });
+  });
+});
+
+console.log('✅ Guardian Relation Master APIs loaded successfully');
+
+// =========================
+// FEE NAME MASTER API
+// =========================
+
+// GET all fee names
+// GET FEE NAMES MASTER (For Dropdown)
+// =============================================
+app.get('/erp/fee-names', (req, res) => {
+  const sql = "SELECT * FROM master_fee_name WHERE status = 'Active' ORDER BY fee_name";
+  
+  db.query(sql, (err, result) => {
+    if (err) {
+      console.error('Error fetching fee names:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+    res.json({ success: true, data: result });
+  });
+});
+
+
+
+// GET single fee name by ID
+app.get('/erp/fee-names/:id', function (req, res) {
+  const id = req.params.id;
+  const sql = "SELECT * FROM master_fee_name WHERE id = ?";
+  
+  db.query(sql, [id], function (err, result) {
+    if (err) {
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching fee name',
+        error: err.message
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Fee name not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// Helper function to generate Fee Name ID
+async function generateFeeNameId(db) {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT fee_name_id FROM master_fee_name ORDER BY id DESC LIMIT 1";
+    
+    db.query(sql, (err, result) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      
+      let nextNumber = 1;
+      if (result && result.length > 0 && result[0].fee_name_id) {
+        const lastId = result[0].fee_name_id;
+        const match = lastId.match(/^FN(\d+)$/);
+        if (match) {
+          nextNumber = parseInt(match[1]) + 1;
+        }
+      }
+      
+      const paddedNumber = nextNumber.toString().padStart(4, '0');
+      resolve(`FN${paddedNumber}`);
+    });
+  });
+}
+
+// POST - Create new fee name
+app.post('/erp/fee-names', async function (req, res) {
+  const {
+    school_id,
+    fee_name,
+    status,
+    created_by
+  } = req.body;
+  
+  if (!fee_name || !fee_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Fee name is required'
+    });
+  }
+  
+  try {
+    const fee_name_id = await generateFeeNameId(db);
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      INSERT INTO master_fee_name
+      (school_id, fee_name_id, fee_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(
+      sql,
+      [school_id || 1, fee_name_id, fee_name.trim(), status || 'Active', currentDateTime, created_by || 'admin'],
+      function (err, result) {
+        if (err) {
+          console.error('Insert error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Insert failed',
+            error: err.message
+          });
+        }
+        
+        res.json({
+          success: true,
+          message: 'Fee name added successfully',
+          data: {
+            id: result.insertId,
+            fee_name_id: fee_name_id,
+            fee_name: fee_name
+          }
+        });
+      }
+    );
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// PUT - Update fee name
+app.put('/erp/fee-names/:id', function (req, res) {
+  const id = req.params.id;
+  const {
+    fee_name,
+    status,
+    updated_by
+  } = req.body;
+  
+  if (!fee_name || !fee_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Fee name is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE master_fee_name
+    SET
+      fee_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ?
+  `;
+  
+  db.query(
+    sql,
+    [fee_name.trim(), status || 'Active', updated_by || 'admin', currentDateTime, id],
+    function (err, result) {
+      if (err) {
+        console.error('Update error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Update failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Fee name not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Fee name updated successfully'
+      });
+    }
+  );
+});
+
+// DELETE - Delete fee name
+app.delete('/erp/fee-names/:id', function (req, res) {
+  const id = req.params.id;
+  
+  // Check if this fee name is used in fee_structure
+  const checkSql = "SELECT COUNT(*) as count FROM master_fee_structure WHERE fee_name = ?";
+  db.query(checkSql, [id], function (err, checkResult) {
+    if (err) {
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking fee name usage',
+        error: err.message
+      });
+    }
+    
+    if (checkResult && checkResult[0] && checkResult[0].count > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete: This fee name is used by ${checkResult[0].count} fee structure(s)`
+      });
+    }
+    
+    const deleteSql = "DELETE FROM master_fee_name WHERE id = ?";
+    db.query(deleteSql, [id], function (err, result) {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Delete failed',
+          error: err.message
+        });
+      }
+      
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Fee name not found'
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Fee name deleted successfully'
+      });
+    });
+  });
+});
+
+// GET fee name summary with counts
+app.get('/erp/fee-names-summary', function (req, res) {
+  const sql = `
+    SELECT 
+      COUNT(*) as total_fee_names,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_fee_names,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_fee_names
+    FROM master_fee_name
+  `;
+  
+  db.query(sql, function (err, result) {
+    if (err) {
+      console.error('Error fetching fee name summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { total_fee_names: 0, active_fee_names: 0, inactive_fee_names: 0 }
+    });
+  });
+});
+
+console.log('✅ Fee Name Master APIs loaded successfully');
+
+
+
+
+// 21/07-2026 todaY WORK
+
+// =============================================
+// SUPER ADMIN - GENERATE ID
+// =============================================
+const generateAdminId = async (db) => {
+    return new Promise((resolve, reject) => {
+        const sql = "SELECT admin_id FROM super_admin ORDER BY id DESC LIMIT 1";
+        db.query(sql, (err, result) => {
+            if (err) return reject(err);
+            let newId = 'ADMIN001';
+            if (result.length > 0 && result[0].admin_id) {
+                const match = result[0].admin_id.match(/\d+/);
+                if (match) newId = `ADMIN${(parseInt(match[0]) + 1).toString().padStart(3, '0')}`;
+            }
+            resolve(newId);
+        });
+    });
+};
+
+// =============================================
+// GENERATE SCHOOL ID
+// =============================================
+const generateSchoolId = async (db) => {
+    return new Promise((resolve, reject) => {
+        const sql = "SELECT school_id FROM school_registration ORDER BY id DESC LIMIT 1";
+        db.query(sql, (err, result) => {
+            if (err) return reject(err);
+            let newId = 'SCH00001';
+            if (result.length > 0 && result[0].school_id) {
+                const match = result[0].school_id.match(/\d+/);
+                if (match) newId = `SCH${(parseInt(match[0]) + 1).toString().padStart(5, '0')}`;
+            }
+            resolve(newId);
+        });
+    });
+};
+
+// =============================================
+// GENERATE SCHOOL REGISTRATION ID
+// =============================================
+const generateSchoolRegistrationId = async (db) => {
+    return new Promise((resolve, reject) => {
+        const sql = "SELECT registration_id FROM school_registration ORDER BY id DESC LIMIT 1";
+        db.query(sql, (err, result) => {
+            if (err) return reject(err);
+            let newId = 'SCHREG00001';
+            if (result.length > 0 && result[0].registration_id) {
+                const match = result[0].registration_id.match(/\d+/);
+                if (match) newId = `SCHREG${(parseInt(match[0]) + 1).toString().padStart(5, '0')}`;
+            }
+            resolve(newId);
+        });
+    });
+};
+
+
+// =============================================
+// 1. SUPER ADMIN LOGIN
+// =============================================
+app.post('/erp/super-admin/login', (req, res) => {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+        return res.status(400).json({
+            success: false,
+            message: 'Email and password are required'
+        });
+    }
+
+    const sql = "SELECT * FROM super_admin WHERE email = ? AND status = 'Active'";
+
+    db.query(sql, [email], (err, result) => {
+        if (err) {
+            console.error('Login error:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Login failed',
+                error: err.message
+            });
+        }
+
+        if (result.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: 'Invalid email or password'
+            });
+        }
+
+        const admin = result[0];
+
+        // Check password
+        if (admin.password !== password) {
+            return res.status(401).json({
+                success: false,
+                message: 'Invalid email or password'
+            });
+        }
+
+        const token = `admin_${Date.now()}_${admin.admin_id}`;
+
+        res.json({
+            success: true,
+            message: 'Login successful',
+            token: token,
+            user: {
+                id: admin.id,
+                admin_id: admin.admin_id,
+                username: admin.username,
+                email: admin.email,
+                phone: admin.phone,
+                role: 'super_admin',
+                role_name: 'Super Admin',
+                profile_photo: admin.profile_photo,
+                status: admin.status,
+                permissions: ['*'] // ✅ Super Admin - All permissions
+            }
+        });
+    });
+});
+
+// =============================================
+// =============================================
+// 2. REGISTER NEW SCHOOL - COMPLETE FIXED
+// =============================================
+// =============================================
+// REGISTER NEW SCHOOL - COMPLETE FIXED
+// =============================================
+// =============================================
+// REGISTER NEW SCHOOL - COMPLETE FIXED
+// =============================================
+app.post('/erp/schools/register', upload.any(), async (req, res) => {
+    try {
+        // ✅ Parse data
+        let data = {};
+        if (req.body && typeof req.body === 'object') {
+            for (const key in req.body) {
+                const value = req.body[key];
+                if (typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
+                    try {
+                        const parsed = JSON.parse(value);
+                        if (typeof parsed === 'object') {
+                            data = { ...data, ...parsed };
+                        }
+                    } catch (e) {
+                        data[key] = value;
+                    }
+                } else {
+                    data[key] = value;
+                }
+            }
+        }
+
+        if (Object.keys(data).length === 0) {
+            data = req.body;
+        }
+
+        console.log('📝 Raw Data Keys:', Object.keys(data));
+
+        // ✅ EXTRACT FIELDS
+        const school_name = data.school_name ? String(data.school_name).trim() : null;
+        const short_name = data.short_name ? String(data.short_name).trim() : null;
+        const school_type = data.school_type ? String(data.school_type).trim() : null;
+        const board = data.board ? String(data.board).trim() : null;
+        const medium = data.medium ? String(data.medium).trim() : null;
+        const email = data.email ? String(data.email).trim() : null;
+        const alternate_email = data.alternate_email ? String(data.alternate_email).trim() : null;
+        const password = data.password ? String(data.password).trim() : '';
+        const website = data.website ? String(data.website).trim() : null;
+        const address = data.address ? String(data.address).trim() : null;
+        const city = data.city ? String(data.city).trim() : null;
+        const state = data.state ? String(data.state).trim() : null;
+        const district = data.district ? String(data.district).trim() : null;
+        const country = data.country ? String(data.country).trim() : 'India';
+        const principal_name = data.principal_name ? String(data.principal_name).trim() : null;
+        const vice_principal_name = data.vice_principal_name ? String(data.vice_principal_name).trim() : null;
+        const management_name = data.management_name ? String(data.management_name).trim() : null;
+        const director_name = data.director_name ? String(data.director_name).trim() : null;
+        const status = data.status ? String(data.status).trim() : 'Active';
+        const permissions = data.permissions || '';
+        const created_by = data.created_by ? String(data.created_by).trim() : 'super_admin';
+        const established_date = data.established_date ? String(data.established_date).trim() : null;
+
+        // ✅ PHONE NUMBERS
+        const mobile = data.mobile ? String(data.mobile).trim() : null;
+        const phone = data.phone ? String(data.phone).trim() : null;
+        const alternate_mobile = data.alternate_mobile ? String(data.alternate_mobile).trim() : null;
+        const principal_mobile = data.principal_mobile ? String(data.principal_mobile).trim() : null;
+        const vice_principal_mobile = data.vice_principal_mobile ? String(data.vice_principal_mobile).trim() : null;
+        const management_mobile = data.management_mobile ? String(data.management_mobile).trim() : null;
+        const director_mobile = data.director_mobile ? String(data.director_mobile).trim() : null;
+        const pincode = data.pincode ? String(data.pincode).trim() : null;
+        const established_year = data.established_year ? String(data.established_year).trim() : null;
+
+        console.log('✅ Cleaned Data:');
+        console.log('  mobile:', mobile);
+        console.log('  phone:', phone);
+        console.log('  principal_mobile:', principal_mobile);
+        console.log('  pincode:', pincode);
+        console.log('  established_year:', established_year);
+
+        // ✅ VALIDATION
+        if (!school_name) {
+            return res.status(400).json({ success: false, message: 'School name is required' });
+        }
+        if (!email) {
+            return res.status(400).json({ success: false, message: 'Email is required' });
+        }
+        if (!password || password.trim() === '') {
+            return res.status(400).json({ success: false, message: 'Password is required' });
+        }
+
+        // ✅ CHECK DUPLICATE EMAIL
+        const checkEmailSql = "SELECT id FROM school_registration WHERE email = ?";
+        const emailExists = await new Promise((resolve, reject) => {
+            db.query(checkEmailSql, [email], (err, result) => {
+                if (err) reject(err);
+                else resolve(result.length > 0);
+            });
+        });
+
+        if (emailExists) {
+            return res.status(400).json({
+                success: false,
+                message: 'Email already registered. Please use a different email.'
+            });
+        }
+
+        // ✅ GENERATE IDs
+        const school_id = await generateSchoolId(db);
+        const registration_id = await generateSchoolRegistrationId(db);
+        const school_code = data.school_code || school_id;
+
+        // ✅ PERMISSIONS
+        let permissionsText = '';
+        if (permissions) {
+            try {
+                if (typeof permissions === 'string') {
+                    permissionsText = permissions;
+                } else if (Array.isArray(permissions)) {
+                    permissionsText = permissions.join(',');
+                } else {
+                    permissionsText = JSON.stringify(permissions);
+                }
+            } catch (e) {
+                permissionsText = '';
+            }
+        }
+
+        const currentDateTime = getCurrentDateTime();
+
+        // ✅ INSERT INTO DATABASE
+        const sql = `
+            INSERT INTO school_registration 
+            (school_id, registration_id, school_name, short_name, school_code, 
+             email, password, alternate_email,
+             phone, mobile, alternate_mobile,
+             website, address, city, district, state, country, pincode,
+             school_type, board, medium, established_year, established_date,
+             principal_name, principal_mobile,
+             vice_principal_name, vice_principal_mobile,
+             management_name, management_mobile,
+             director_name, director_mobile,
+             permissions, status, created_at, created_by) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `;
+
+        const values = [
+            school_id, registration_id, school_name, short_name, school_code,
+            email, password, alternate_email,
+            phone, mobile, alternate_mobile,
+            website, address, city, district, state, country, pincode,
+            school_type, board, medium, established_year, established_date,
+            principal_name, principal_mobile,
+            vice_principal_name, vice_principal_mobile,
+            management_name, management_mobile,
+            director_name, director_mobile,
+            permissionsText, status, currentDateTime, created_by
+        ];
+
+        const result = await new Promise((resolve, reject) => {
+            db.query(sql, values, (err, result) => {
+                if (err) {
+                    console.error('❌ Insert error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ School inserted successfully, ID:', result.insertId);
+                    resolve(result);
+                }
+            });
+        });
+
+        // ✅ ===========================================
+        // ✅ UPLOAD FILES TO app/uploads/schools/ (FIXED PATH)
+        // ✅ ===========================================
+        const files = req.files || [];
+        
+        // ✅ Create school folder - app/uploads/schools/ (FIXED)
+        const schoolFolder = path.join(__dirname, 'app', 'uploads', 'schools', school_id);
+        if (!fs.existsSync(schoolFolder)) {
+            fs.mkdirSync(schoolFolder, { recursive: true });
+            console.log(`📁 Folder created: ${schoolFolder}`);
+        }
+
+        // ✅ ===========================================
+        // ✅ 1. UPLOAD SCHOOL LOGO (FIXED PATH)
+        // ✅ ===========================================
+        const logoFile = files.find(f => f.fieldname === 'school_logo');
+        if (logoFile) {
+            const ext = path.extname(logoFile.originalname);
+            const logoFileName = `school_logo${ext}`;
+            const targetPath = path.join(schoolFolder, logoFileName);
+            
+            if (logoFile.path && fs.existsSync(logoFile.path)) {
+                fs.renameSync(logoFile.path, targetPath);
+                // ✅ FIXED: /app/uploads/ se start
+                const logoUrl = `/app/uploads/schools/${school_id}/${logoFileName}`;
+                
+                await new Promise((resolve, reject) => {
+                    db.query(
+                        "UPDATE school_registration SET school_logo_url = ? WHERE school_id = ?",
+                        [logoUrl, school_id],
+                        (err) => {
+                            if (err) reject(err);
+                            else {
+                                console.log(`✅ Logo uploaded: ${logoUrl}`);
+                                resolve();
+                            }
+                        }
+                    );
+                });
+            }
+        }
+
+        // ✅ ===========================================
+        // ✅ 2. UPLOAD SCHOOL DOCUMENTS (FIXED PATH)
+        // ✅ ===========================================
+        const documentFiles = files.filter(f => f.fieldname && f.fieldname.startsWith('document_'));
+        
+        for (let i = 0; i < documentFiles.length; i++) {
+            const file = documentFiles[i];
+            
+            // ✅ Get document type
+            let document_type_id = null;
+            let document_type_name = null;
+            
+            for (const key in req.body) {
+                if (key.startsWith('document_type_id_') && req.body[key]) {
+                    document_type_id = req.body[key];
+                    const index = key.replace('document_type_id_', '');
+                    if (req.body[`document_type_name_${index}`]) {
+                        document_type_name = req.body[`document_type_name_${index}`];
+                    }
+                    break;
+                }
+            }
+
+            const ext = path.extname(file.originalname);
+            const timestamp = Date.now();
+            const docFileName = `doc_${timestamp}_${file.originalname}`;
+            const targetPath = path.join(schoolFolder, docFileName);
+
+            if (file.path && fs.existsSync(file.path)) {
+                fs.renameSync(file.path, targetPath);
+            }
+
+            // ✅ FIXED: /app/uploads/schools/ se start
+            const documentUrl = `/app/uploads/schools/${school_id}/${docFileName}`;
+            
+            await new Promise((resolve, reject) => {
+                db.query(
+                    `INSERT INTO school_documents 
+                    (school_id, document_type, document_type_id, document_name, document_file, status, created_at, created_by) 
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+                    [
+                        school_id,
+                        document_type_name || 'Document',
+                        document_type_id || null,
+                        file.originalname,
+                        documentUrl,
+                        'Active',
+                        currentDateTime,
+                        created_by || 'super_admin'
+                    ],
+                    (err) => {
+                        if (err) {
+                            console.error(`❌ Document ${i+1} insert error:`, err);
+                            reject(err);
+                        } else {
+                            console.log(`✅ Document ${i+1} uploaded: ${docFileName}`);
+                            resolve();
+                        }
+                    }
+                );
+            });
+        }
+
+        // ✅ SUCCESS RESPONSE
+        res.json({
+            success: true,
+            message: 'School registered successfully!',
+            data: {
+                id: result.insertId,
+                school_id: school_id,
+                registration_id: registration_id,
+                school_code: school_code,
+                email: email,
+                school_folder: `/app/uploads/schools/${school_id}/`
+            }
+        });
+
+    } catch (error) {
+        console.error('❌ Error registering school:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Failed to register school',
+            error: error.message
+        });
+    }
+});
+// =============================================
+// GET SCHOOL DOCUMENTS
+// =============================================
+app.get('/erp/school-documents/:school_id', (req, res) => {
+    const { school_id } = req.params;
+
+    const sql = "SELECT * FROM school_documents WHERE school_id = ? AND status = 'Active' ORDER BY id DESC";
+
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('Error fetching school documents:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching documents',
+                error: err.message
+            });
+        }
+        res.json({
+            success: true,
+            data: result || []
+        });
+    });
+});
+
+// =============================================
+// DELETE SCHOOL DOCUMENT
+// =============================================
+app.delete('/erp/school-documents/:id', (req, res) => {
+    const { id } = req.params;
+
+    // Get document info
+    const getSql = "SELECT document_file FROM school_documents WHERE id = ?";
+    db.query(getSql, [id], (err, result) => {
+        if (err) {
+            console.error('Error fetching document:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching document',
+                error: err.message
+            });
+        }
+
+        if (result.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Document not found'
+            });
+        }
+
+        // Delete file from server
+        const filePath = path.join(__dirname, result[0].document_file);
+        if (fs.existsSync(filePath)) {
+            fs.unlinkSync(filePath);
+            console.log('🗑️ Document file deleted:', filePath);
+        }
+
+        // Soft delete from database
+        const deleteSql = "UPDATE school_documents SET status = 'Inactive' WHERE id = ?";
+        db.query(deleteSql, [id], (err) => {
+            if (err) {
+                console.error('Error deleting document:', err);
+                return res.status(500).json({
+                    success: false,
+                    message: 'Error deleting document',
+                    error: err.message
+                });
+            }
+            res.json({
+                success: true,
+                message: 'Document deleted successfully'
+            });
+        });
+    });
+});
+
+// =============================================
+// GET ALL SCHOOLS - FIXED
+// =============================================
+// server.js - GET /erp/schools
+
+app.get('/erp/schools', (req, res) => {
+    const sql = `
+        SELECT 
+            id, school_id, registration_id, school_name, school_code, 
+            email, phone, address, city, state, country, pincode,
+            school_type, board, medium, established_year, established_date,
+            principal_name, principal_mobile, 
+            vice_principal_name, vice_principal_mobile,
+            management_name, management_mobile, 
+            director_name, director_mobile,
+            website, status, permissions, school_logo_url,
+            short_name, district, alternate_email, alternate_mobile,
+            mobile,  -- ✅ ADD THIS LINE
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') as created_at,
+            created_by, 
+            DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i') as updated_at,
+            updated_by
+        FROM school_registration 
+        ORDER BY id DESC
+    `;
+
+    db.query(sql, (err, result) => {
+        if (err) {
+            console.error('Error fetching schools:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching schools',
+                error: err.message
+            });
+        }
+
+        const schools = result.map(school => {
+            let perms = [];
+            if (school.permissions && typeof school.permissions === 'string') {
+                perms = school.permissions.split(',').filter(p => p && p.trim() !== '');
+            }
+            return { 
+                ...school, 
+                permissions: perms,
+                established_year: school.established_year ? String(school.established_year) : '',
+                pincode: school.pincode || '',
+                city: school.city || '',
+                district: school.district || '',
+                address: school.address || '',
+                phone: school.phone || '',
+                mobile: school.mobile || '',  // ✅ ADD THIS
+                alternate_mobile: school.alternate_mobile || '',
+                alternate_email: school.alternate_email || '',
+                short_name: school.short_name || '',
+                established_date: school.established_date || '',
+                vice_principal_mobile: school.vice_principal_mobile || '',
+                director_mobile: school.director_mobile || '',
+                status: school.status || 'Active'
+            };
+        });
+
+        res.json({ success: true, data: schools });
+    });
+});
+
+// server.js - GET /erp/schools/:school_id
+
+app.get('/erp/schools/:school_id', (req, res) => {
+    const { school_id } = req.params;
+
+    const sql = `
+        SELECT 
+            id, school_id, registration_id, school_name, short_name, school_code, 
+            email, phone, address, city, state, country, pincode,
+            school_type, board, medium, established_year, established_date,
+            principal_name, principal_mobile, 
+            vice_principal_name, vice_principal_mobile,
+            management_name, management_mobile, 
+            director_name, director_mobile,
+            website, status, permissions, school_logo_url,
+            alternate_email, alternate_mobile, district,
+            mobile, 
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') as created_at,
+            created_by, 
+            DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i') as updated_at,
+            updated_by
+        FROM school_registration 
+        WHERE school_id = ?
+    `;
+
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('Error fetching school:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching school',
+                error: err.message
+            });
+        }
+
+        if (result.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        const school = result[0];
+        
+        let perms = [];
+        if (school.permissions && typeof school.permissions === 'string') {
+            perms = school.permissions.split(',').filter(p => p && p.trim() !== '');
+        }
+
+        // ✅ FIX: Clean all fields
+        const schoolData = {
+            ...school,
+            permissions: perms,
+            established_year: school.established_year ? String(school.established_year) : '',
+            pincode: school.pincode || '',
+            city: school.city || '',
+            district: school.district || '',
+            address: school.address || '',
+            phone: school.phone || '',
+            mobile: school.mobile || '',  // ✅ FIX: Ensure mobile is never null
+            alternate_mobile: school.alternate_mobile || '',
+            alternate_email: school.alternate_email || '',
+            short_name: school.short_name || '',
+            established_date: school.established_date || '',
+            vice_principal_mobile: school.vice_principal_mobile || '',
+            director_mobile: school.director_mobile || '',
+            school_logo_url: school.school_logo_url || '',
+            status: school.status || 'Active'
+        };
+
+        console.log('📤 Sending school data:');
+        console.log('  mobile:', schoolData.mobile);
+        console.log('  phone:', schoolData.phone);
+
+        res.json({
+            success: true,
+            data: schoolData
+        }); 
+    });
+});
+
+// =============================================
+// 5. DELETE SCHOOL
+// =============================================
+app.delete('/erp/schools/:school_id', (req, res) => {
+    const { school_id } = req.params;
+    const currentDateTime = getCurrentDateTime();
+
+    const sql = "UPDATE school_registration SET status = 'Inactive', updated_at = ? WHERE school_id = ?";
+
+    db.query(sql, [currentDateTime, school_id], (err, result) => {
+        if (err) {
+            console.error('Error deleting school:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Delete failed',
+                error: err.message
+            });
+        }
+
+        if (result.affectedRows === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        res.json({
+            success: true,
+            message: 'School deleted successfully'
+        });
+    });
+});
+
+
+// =============================================
+// 8. SCHOOL LOGIN
+// =============================================
+app.post('/erp/schools/login', (req, res) => {
+    const { email, password } = req.body;
+
+    if (!email || !password) {
+        return res.status(400).json({
+            success: false,
+            message: 'Email and password are required'
+        });
+    }
+
+    const sql = `
+        SELECT 
+            id, school_id, registration_id, school_name, email, 
+            phone, address, city, state, country, pincode,
+            school_type, board, medium, status, permissions,
+            principal_name, principal_mobile,
+            vice_principal_name, vice_principal_mobile,
+            management_name, management_mobile,
+            director_name, director_mobile,
+            school_logo_url
+        FROM school_registration 
+        WHERE email = ? AND password = ? AND status = 'Active'
+    `;
+
+    db.query(sql, [email, password], (err, result) => {
+        if (err) {
+            console.error('Login error:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Login failed',
+                error: err.message
+            });
+        }
+
+        if (result.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: 'Invalid email or password'
+            });
+        }
+
+        const school = result[0];
+
+        // ✅ Clean permissions - remove master-data and invalid entries
+        let perms = [];
+        if (school.permissions && typeof school.permissions === 'string') {
+            perms = school.permissions
+                .split(',')
+                .filter(p => {
+                    const clean = p && p.trim() !== '';
+                    return clean && p !== 'master-data' && p !== '[]';
+                });
+        }
+
+        const token = `school_${Date.now()}_${school.school_id}`;
+
+        res.json({
+            success: true,
+            message: 'Login successful',
+            token: token,
+            user: {
+                id: school.id,
+                school_id: school.school_id,
+                registration_id: school.registration_id,
+                school_name: school.school_name,
+                email: school.email,
+                phone: school.phone,
+                address: school.address,
+                city: school.city,
+                state: school.state,
+                country: school.country,
+                school_type: school.school_type,
+                board: school.board,
+                medium: school.medium,
+                principal_name: school.principal_name,
+                principal_mobile: school.principal_mobile,
+                role: 'school',
+                role_name: 'School Admin',
+                status: school.status,
+                permissions: perms,
+                school_logo_url: school.school_logo_url
+            }
+        });
+    });
+});
+
+
+console.log('✅ School APIs loaded successfully');
+
+// server.js - GET /erp/schools/:school_id
+
+app.get('/erp/schools/:school_id', (req, res) => {
+    const { school_id } = req.params;
+
+    const sql = `
+        SELECT 
+            id, school_id, registration_id, school_name, short_name, school_code, 
+            email, phone, address, city, state, country, pincode,
+            school_type, board, medium, established_year, established_date,
+            principal_name, principal_mobile, 
+            vice_principal_name, vice_principal_mobile,
+            management_name, management_mobile, 
+            director_name, director_mobile,
+            website, status, permissions, school_logo_url,
+            alternate_email, alternate_mobile, district,
+            mobile,  
+            DATE_FORMAT(created_at, '%Y-%m-%d %H:%i') as created_at,
+            created_by, 
+            DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i') as updated_at,
+            updated_by
+        FROM school_registration 
+        WHERE school_id = ?
+    `;
+
+    db.query(sql, [school_id], (err, result) => {
+        if (err) {
+            console.error('Error fetching school:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching school',
+                error: err.message
+            });
+        }
+
+        if (result.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        const school = result[0];
+        
+        let perms = [];
+        if (school.permissions && typeof school.permissions === 'string') {
+            perms = school.permissions.split(',').filter(p => p && p.trim() !== '');
+        }
+
+        // ✅ FIX: Ensure mobile is included and never null
+        const schoolData = {
+            ...school,
+            permissions: perms,
+            established_year: school.established_year ? String(school.established_year) : '',
+            pincode: school.pincode || '',
+            city: school.city || '',
+            district: school.district || '',
+            address: school.address || '',
+            phone: school.phone || '',
+            mobile: school.mobile || '',  // ✅ CRITICAL FIX
+            alternate_mobile: school.alternate_mobile || '',
+            alternate_email: school.alternate_email || '',
+            short_name: school.short_name || '',
+            established_date: school.established_date || '',
+            vice_principal_mobile: school.vice_principal_mobile || '',
+            director_mobile: school.director_mobile || '',
+            school_logo_url: school.school_logo_url || '',
+            status: school.status || 'Active'
+        };
+
+        console.log('📤 Sending school data:');
+        console.log('  mobile:', schoolData.mobile);
+        console.log('  phone:', schoolData.phone);
+        console.log('  established_year:', schoolData.established_year);
+        console.log('  pincode:', schoolData.pincode);
+
+        res.json({
+            success: true,
+            data: schoolData
+        }); 
+    });
+});
+// =============================================
+// UPDATE SCHOOL - FIXED
+// =============================================
+// =============================================
+// UPDATE SCHOOL - COMPLETE FIX
+// =============================================
+// =============================================
+// UPDATE SCHOOL - FIXED with CORRECT PATH
+// =============================================
+// =============================================
+// UPDATE SCHOOL - FIXED LOGO REMOVE
+// =============================================
+app.put('/erp/schools/:school_id', upload.any(), async (req, res) => {
+    const { school_id } = req.params;
+    const currentDateTime = getCurrentDateTime();
+
+    try {
+        // Parse data
+        let data = {};
+        if (req.body && typeof req.body === 'object') {
+            for (const key in req.body) {
+                const value = req.body[key];
+                if (typeof value === 'string' && (value.startsWith('{') || value.startsWith('['))) {
+                    try {
+                        const parsed = JSON.parse(value);
+                        if (typeof parsed === 'object') {
+                            data = { ...data, ...parsed };
+                        }
+                    } catch (e) {
+                        data[key] = value;
+                    }
+                } else {
+                    data[key] = value;
+                }
+            }
+        }
+
+        if (Object.keys(data).length === 0) {
+            data = req.body;
+        }
+
+        console.log('📝 Update School Data:', JSON.stringify(data, null, 2));
+
+        // Check if school exists
+        const checkSql = "SELECT id, school_logo_url, created_by FROM school_registration WHERE school_id = ?";
+        const existingSchool = await new Promise((resolve, reject) => {
+            db.query(checkSql, [school_id], (err, result) => {
+                if (err) reject(err);
+                else resolve(result[0]);
+            });
+        });
+
+        if (!existingSchool) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        let logoPath = existingSchool.school_logo_url;
+
+        // ✅ ✅ ✅ CRITICAL FIX: Handle logo removal
+        if (data.remove_logo === 'true') {
+            console.log('🗑️ Logo removal flag detected!');
+            
+            // Delete old logo file
+            if (existingSchool.school_logo_url) {
+                const oldPath = path.join(__dirname, existingSchool.school_logo_url);
+                console.log('🗑️ Deleting old logo:', oldPath);
+                if (fs.existsSync(oldPath)) {
+                    fs.unlinkSync(oldPath);
+                    console.log('🗑️ Old logo file deleted');
+                }
+            }
+            logoPath = null; // ✅ Clear logo
+            console.log('✅ Logo set to null');
+        }
+
+        // Handle logo upload
+        const files = req.files || [];
+        const logoFile = files.find(f => f.fieldname === 'school_logo');
+        
+        if (logoFile) {
+            console.log('📤 New logo uploaded:', logoFile.originalname);
+            
+            // Delete old logo if exists
+            if (existingSchool.school_logo_url && data.remove_logo !== 'true') {
+                const oldPath = path.join(__dirname, existingSchool.school_logo_url);
+                if (fs.existsSync(oldPath)) {
+                    fs.unlinkSync(oldPath);
+                    console.log('🗑️ Old logo deleted');
+                }
+            }
+            
+            const schoolFolder = path.join(__dirname, 'app', 'uploads', 'schools', school_id);
+            if (!fs.existsSync(schoolFolder)) {
+                fs.mkdirSync(schoolFolder, { recursive: true });
+            }
+            
+            const ext = path.extname(logoFile.originalname);
+            const logoFileName = `school_logo${ext}`;
+            const targetPath = path.join(schoolFolder, logoFileName);
+            
+            if (logoFile.path && fs.existsSync(logoFile.path)) {
+                fs.renameSync(logoFile.path, targetPath);
+                logoPath = `/app/uploads/schools/${school_id}/${logoFileName}`;
+                console.log('✅ New logo saved:', logoPath);
+            }
+        }
+
+        // ✅ Clean fields
+        const cleanString = (value) => {
+            if (!value) return null;
+            if (typeof value === 'string') {
+                if (value.startsWith('string:')) {
+                    value = value.substring(7);
+                }
+                value = value.replace(/\\r\\n/g, '\n').replace(/\\"/g, '"');
+                value = value.trim();
+                return value || null;
+            }
+            return value;
+        };
+
+        // ✅ Build update query
+        const updateFields = [];
+        const updateParams = [];
+
+        const addField = (fieldName, value) => {
+            if (value !== undefined) {
+                updateFields.push(`${fieldName} = ?`);
+                updateParams.push(value);
+            }
+        };
+
+        addField('school_name', data.school_name || '');
+        addField('short_name', data.short_name || null);
+        addField('school_code', data.school_code || school_id);
+        addField('email', data.email || '');
+        addField('phone', data.phone || null);
+        addField('alternate_email', data.alternate_email || null);
+        addField('mobile', data.mobile || null);
+        addField('alternate_mobile', data.alternate_mobile || null);
+        addField('address', cleanString(data.address));
+        addField('city', cleanString(data.city));
+        addField('state', cleanString(data.state));
+        addField('district', cleanString(data.district));
+        addField('country', data.country || 'India');
+        addField('pincode', cleanString(data.pincode));
+        addField('school_type', cleanString(data.school_type));
+        addField('board', cleanString(data.board));
+        addField('medium', cleanString(data.medium));
+        addField('established_year', data.established_year || null);
+        addField('established_date', data.established_date || null);
+        addField('principal_name', cleanString(data.principal_name));
+        addField('principal_mobile', cleanString(data.principal_mobile));
+        addField('vice_principal_name', cleanString(data.vice_principal_name));
+        addField('vice_principal_mobile', cleanString(data.vice_principal_mobile));
+        addField('management_name', cleanString(data.management_name));
+        addField('management_mobile', cleanString(data.management_mobile));
+        addField('director_name', cleanString(data.director_name));
+        addField('director_mobile', cleanString(data.director_mobile));
+        addField('website', cleanString(data.website));
+        addField('school_logo_url', logoPath); // ✅ Will be null if removed
+        addField('status', data.status || 'Active');
+        addField('updated_at', currentDateTime);
+        addField('updated_by', data.updated_by || 'super_admin');
+
+        if (data.password && data.password.trim() !== '') {
+            addField('password', data.password);
+        }
+
+        const sql = `UPDATE school_registration SET ${updateFields.join(', ')} WHERE school_id = ?`;
+        updateParams.push(school_id);
+
+        console.log('📝 Final SQL:', sql);
+        console.log('📝 Logo Path being saved:', logoPath);
+
+        const result = await new Promise((resolve, reject) => {
+            db.query(sql, updateParams, (err, result) => {
+                if (err) {
+                    console.error('❌ Update error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ School updated successfully:', school_id);
+                    resolve(result);
+                }
+            });
+        });
+
+        res.json({
+            success: true,
+            message: 'School profile updated successfully',
+            data: {
+                school_id,
+                logo_path: logoPath,
+                updated: result.affectedRows > 0
+            }
+        });
+
+    } catch (error) {
+        console.error('❌ Error updating school:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Update failed: ' + error.message,
+            error: error.message
+        });
+    }
+});
+// =============================================
+// 10. CHECK SCHOOL EMAIL AVAILABILITY
+// =============================================
+app.get('/erp/schools/check-email', (req, res) => {
+    const { email } = req.query;
+
+    if (!email) {
+        return res.status(400).json({
+            success: false,
+            message: 'Email is required'
+        });
+    }
+
+    const sql = "SELECT id FROM school_registration WHERE email = ?";
+
+    db.query(sql, [email], (err, result) => {
+        if (err) {
+            console.error('Error checking email:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error checking email',
+                error: err.message
+            });
+        }
+
+        res.json({
+            success: true,
+            available: result.length === 0
+        });
+    });
+});
+
+// =============================================
+// 11. GET SCHOOL STATS (Super Admin Dashboard)
+// =============================================
+app.get('/erp/schools/stats', (req, res) => {
+    const sql = `
+        SELECT 
+            COUNT(*) as total_schools,
+            SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_schools,
+            SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_schools,
+            SUM(CASE WHEN DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) as today_registered
+        FROM school_registration
+    `;
+
+    db.query(sql, (err, result) => {
+        if (err) {
+            console.error('Error fetching school stats:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Error fetching stats',
+                error: err.message
+            });
+        }
+
+        res.json({
+            success: true,
+            data: result[0] || { total_schools: 0, active_schools: 0, inactive_schools: 0, today_registered: 0 }
+        });
+    });
+});
+
+
+// =============================================
+// UPDATE SCHOOL - COMPLETE FIXED
+// =============================================
+app.put('/erp/schools/:school_id', upload.any(), async (req, res) => {
+    const { school_id } = req.params;
+    const currentDateTime = getCurrentDateTime();
+
+    try {
+        let data = {};
+        
+        // Parse incoming data
+        if (req.body && typeof req.body === 'object') {
+            for (const key in req.body) {
+                if (req.body[key] && typeof req.body[key] === 'string') {
+                    try {
+                        const parsed = JSON.parse(req.body[key]);
+                        if (typeof parsed === 'object') {
+                            data = { ...data, ...parsed };
+                        }
+                    } catch (e) {
+                        data[key] = req.body[key];
+                    }
+                } else {
+                    data[key] = req.body[key];
+                }
+            }
+        }
+
+        if (Object.keys(data).length === 0) {
+            data = req.body;
+        }
+
+        console.log('📝 Update School Raw Data:', JSON.stringify(data, null, 2));
+
+        // ✅ CLEAN DATA FUNCTION
+        const cleanString = (value) => {
+            if (!value) return null;
+            if (typeof value === 'string') {
+                // Remove "string:" prefix if present
+                if (value.startsWith('string:')) {
+                    value = value.substring(7);
+                }
+                // Remove extra escaped characters
+                value = value.replace(/\\r\\n/g, '\n').replace(/\\"/g, '"');
+                // Trim
+                value = value.trim();
+                return value || null;
+            }
+            return value;
+        };
+
+        // Check if school exists
+        const checkSql = "SELECT id, school_logo_url, created_by FROM school_registration WHERE school_id = ?";
+        const existingSchool = await new Promise((resolve, reject) => {
+            db.query(checkSql, [school_id], (err, result) => {
+                if (err) {
+                    console.error('Check error:', err);
+                    reject(err);
+                } else {
+                    resolve(result[0]);
+                }
+            });
+        });
+
+        if (!existingSchool) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        let logoPath = existingSchool.school_logo_url;
+
+        // Handle logo upload
+        const files = req.files || [];
+        const logoFile = files.find(f => f.fieldname === 'school_logo');
+        
+        if (logoFile) {
+            const schoolFolder = path.join(__dirname, 'uploads', 'schools', school_id);
+            if (!fs.existsSync(schoolFolder)) {
+                fs.mkdirSync(schoolFolder, { recursive: true });
+            }
+            
+            if (existingSchool.school_logo_url) {
+                const oldPath = path.join(__dirname, existingSchool.school_logo_url);
+                if (fs.existsSync(oldPath)) {
+                    fs.unlinkSync(oldPath);
+                }
+            }
+            
+            const ext = path.extname(logoFile.originalname);
+            const logoFileName = `school_logo${ext}`;
+            const targetPath = path.join(schoolFolder, logoFileName);
+            
+            if (logoFile.path && fs.existsSync(logoFile.path)) {
+                fs.renameSync(logoFile.path, targetPath);
+                logoPath = `/app/uploads/schools/${school_id}/${logoFileName}`;
+            }
+        }
+
+        // ✅ EXTRACT AND CLEAN ALL DATA
+        const school_name = data.school_name || '';
+        const short_name = data.short_name || '';
+        const school_code = data.school_code || school_id;
+        const email = data.email || '';
+        const password = data.password || '';
+        const phone = data.phone || '';
+        const alternate_email = data.alternate_email || '';
+        const mobile = data.mobile || '';
+        const alternate_mobile = data.alternate_mobile || '';
+        const address = cleanString(data.address);
+        const city = cleanString(data.city);
+        const state = cleanString(data.state);
+        const district = cleanString(data.district);
+        const country = data.country || 'India';
+        const pincode = cleanString(data.pincode);
+        const school_type = cleanString(data.school_type);
+        const board = cleanString(data.board);
+        const medium = cleanString(data.medium);
+        
+        // ✅ CRITICAL FIX: Handle established_year
+        let established_year = data.established_year;
+        console.log('📝 Raw established_year:', established_year, 'Type:', typeof established_year);
+        
+        // If it's empty string, null, undefined, or "null" -> set to null
+        if (established_year === '' || established_year === null || established_year === undefined || established_year === 'null' || established_year === 'undefined') {
+            established_year = null;
+        } else {
+            // Try to convert to number and back to string to clean it
+            const num = parseInt(established_year);
+            if (!isNaN(num) && num > 0) {
+                established_year = num.toString();
+            } else {
+                established_year = null;
+            }
+        }
+        console.log('📝 Cleaned established_year:', established_year);
+
+        // ✅ CRITICAL FIX: Handle established_date
+        let established_date = data.established_date;
+        console.log('📝 Raw established_date:', established_date);
+        
+        if (established_date === '' || established_date === null || established_date === undefined || established_date === 'null') {
+            established_date = null;
+        } else {
+            // Try to format as YYYY-MM-DD
+            try {
+                const d = new Date(established_date);
+                if (!isNaN(d.getTime())) {
+                    established_date = d.toISOString().split('T')[0];
+                } else {
+                    established_date = null;
+                }
+            } catch (e) {
+                established_date = null;
+            }
+        }
+        console.log('📝 Cleaned established_date:', established_date);
+
+        const principal_name = cleanString(data.principal_name);
+        const principal_mobile = cleanString(data.principal_mobile);
+        const vice_principal_name = cleanString(data.vice_principal_name);
+        const vice_principal_mobile = cleanString(data.vice_principal_mobile);
+        const management_name = cleanString(data.management_name);
+        const management_mobile = cleanString(data.management_mobile);
+        const director_name = cleanString(data.director_name);
+        const director_mobile = cleanString(data.director_mobile);
+        const website = cleanString(data.website);
+        const status = data.status || 'Active';
+        const updated_by = data.updated_by || 'super_admin';
+
+        // Convert permissions
+        let permissionsText = null;
+        if (data.permissions) {
+            try {
+                if (typeof data.permissions === 'string') {
+                    permissionsText = data.permissions;
+                } else if (Array.isArray(data.permissions)) {
+                    permissionsText = data.permissions.join(',');
+                } else {
+                    permissionsText = JSON.stringify(data.permissions);
+                }
+            } catch (e) {
+                permissionsText = null;
+            }
+        }
+
+        console.log('📝 Final data for update:');
+        console.log('  established_year:', established_year);
+        console.log('  established_date:', established_date);
+        console.log('  city:', city);
+        console.log('  district:', district);
+
+        // ✅ BUILD UPDATE QUERY - WITHOUT USING `undefined`
+        const updateFields = [];
+        const updateParams = [];
+
+        // Helper to add field if value is not null
+        const addField = (fieldName, value) => {
+            if (value !== undefined) {
+                updateFields.push(`${fieldName} = ?`);
+                updateParams.push(value);
+            }
+        };
+
+        addField('school_name', school_name || '');
+        addField('short_name', short_name || null);
+        addField('school_code', school_code || school_id);
+        addField('email', email || '');
+        addField('phone', phone || null);
+        addField('alternate_email', alternate_email || null);
+        addField('mobile', mobile || null);
+        addField('alternate_mobile', alternate_mobile || null);
+        addField('address', address || null);
+        addField('city', city || null);
+        addField('state', state || null);
+        addField('district', district || null);
+        addField('country', country || 'India');
+        addField('pincode', pincode || null);
+        addField('school_type', school_type || null);
+        addField('board', board || null);
+        addField('medium', medium || null);
+        addField('established_year', established_year);
+        addField('established_date', established_date);
+        addField('principal_name', principal_name || null);
+        addField('principal_mobile', principal_mobile || null);
+        addField('vice_principal_name', vice_principal_name || null);
+        addField('vice_principal_mobile', vice_principal_mobile || null);
+        addField('management_name', management_name || null);
+        addField('management_mobile', management_mobile || null);
+        addField('director_name', director_name || null);
+        addField('director_mobile', director_mobile || null);
+        addField('website', website || null);
+        addField('school_logo_url', logoPath);
+        addField('permissions', permissionsText);
+        addField('status', status || 'Active');
+        addField('updated_at', currentDateTime);
+        addField('updated_by', updated_by || 'super_admin');
+
+        // Only update password if provided
+        if (password && password.trim() !== '') {
+            addField('password', password);
+            console.log('🔑 Updating password');
+        }
+
+        // ✅ FINAL QUERY
+        const sql = `UPDATE school_registration SET ${updateFields.join(', ')} WHERE school_id = ?`;
+        updateParams.push(school_id);
+
+        console.log('📝 SQL Query:', sql);
+        console.log('📝 Params:', updateParams);
+
+        const result = await new Promise((resolve, reject) => {
+            db.query(sql, updateParams, (err, result) => {
+                if (err) {
+                    console.error('❌ Update error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ School updated successfully:', school_id);
+                    resolve(result);
+                }
+            });
+        });
+
+        res.json({
+            success: true,
+            message: 'School updated successfully',
+            data: { 
+                school_id,
+                logo_path: logoPath,
+                updated: result.affectedRows > 0,
+                established_year: established_year,
+                established_date: established_date
+            }
+        });
+
+    } catch (error) {
+        console.error('❌ Error updating school:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Update failed: ' + error.message,
+            error: error.message
+        });
+    }
+});
+
+
+console.log('✅ Super Admin & School Registration APIs loaded successfully');
+
+
+
+// =============================================
+// SCHOOL DOCUMENT TYPE MASTER API
+// =============================================
+
+// Helper: Generate School Document Type ID
+const generateSchoolDocTypeId = async (db) => {
+  return new Promise((resolve, reject) => {
+    const sql = "SELECT document_type_id FROM master_school_document_type ORDER BY id DESC LIMIT 1";
+    db.query(sql, (err, result) => {
+      if (err) return reject(err);
+      let newId = 'SDT0001';
+      if (result.length > 0 && result[0].document_type_id) {
+        const match = result[0].document_type_id.match(/\d+/);
+        if (match) newId = `SDT${(parseInt(match[0]) + 1).toString().padStart(4, '0')}`;
+      }
+      resolve(newId);
+    });
+  });
+};
+
+// 1. GET ALL SCHOOL DOCUMENT TYPES
+app.get('/erp/master-school-document-types', (req, res) => {
+  const sql = "SELECT * FROM master_school_document_type ORDER BY id DESC";
+  
+  db.query(sql, (err, result) => {
+    if (err) {
+      console.error('Error fetching school document types:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching data',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+});
+
+// 2. GET SINGLE SCHOOL DOCUMENT TYPE
+app.get('/erp/master-school-document-types/:id', (req, res) => {
+  const { id } = req.params;
+  const sql = "SELECT * FROM master_school_document_type WHERE id = ?";
+  
+  db.query(sql, [id], (err, result) => {
+    if (err) {
+      console.error('Error fetching school document type:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching data',
+        error: err.message
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Document type not found'
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// 3. POST - CREATE NEW SCHOOL DOCUMENT TYPE
+app.post('/erp/master-school-document-types', async (req, res) => {
+  const {
+    school_id,
+    document_type_name,
+    status,
+    created_by
+  } = req.body;
+
+  if (!document_type_name || !document_type_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Document type name is required'
+    });
+  }
+
+  try {
+    const document_type_id = await generateSchoolDocTypeId(db);
+    const currentDateTime = getCurrentDateTime();
+
+    const sql = `
+      INSERT INTO master_school_document_type 
+      (school_id, document_type_id, document_type_name, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `;
+
+    db.query(sql, [
+      school_id || 1,
+      document_type_id,
+      document_type_name.trim(),
+      status || 'Active',
+      currentDateTime,
+      created_by || 'admin'
+    ], (err, result) => {
+      if (err) {
+        console.error('Insert error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Insert failed',
+          error: err.message
+        });
+      }
+
+      res.json({
+        success: true,
+        message: 'School document type added successfully',
+        data: {
+          id: result.insertId,
+          document_type_id: document_type_id,
+          document_type_name: document_type_name
+        }
+      });
+    });
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// 4. PUT - UPDATE SCHOOL DOCUMENT TYPE
+app.put('/erp/master-school-document-types/:id', (req, res) => {
+  const { id } = req.params;
+  const {
+    document_type_name,
+    status,
+    updated_by
+  } = req.body;
+
+  if (!document_type_name || !document_type_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Document type name is required'
+    });
+  }
+
+  const currentDateTime = getCurrentDateTime();
+
+  const sql = `
+    UPDATE master_school_document_type 
+    SET 
+      document_type_name = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ?
+  `;
+
+  db.query(sql, [
+    document_type_name.trim(),
+    status || 'Active',
+    updated_by || 'admin',
+    currentDateTime,
+    id
+  ], (err, result) => {
+    if (err) {
+      console.error('Update error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Update failed',
+        error: err.message
+      });
+    }
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Document type not found'
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'School document type updated successfully'
+    });
+  });
+});
+
+// 5. DELETE - DELETE SCHOOL DOCUMENT TYPE
+app.delete('/erp/master-school-document-types/:id', (req, res) => {
+  const { id } = req.params;
+
+  // Check if this document type is used in school_documents table
+  const checkSql = "SELECT COUNT(*) as count FROM school_documents WHERE document_type = ?";
+  db.query(checkSql, [id], (err, checkResult) => {
+    if (err) {
+      console.error('Error checking usage:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking usage',
+        error: err.message
+      });
+    }
+
+    if (checkResult[0].count > 0) {
+      return res.status(400).json({
+        success: false,
+        message: `Cannot delete: This document type is used by ${checkResult[0].count} document(s)`
+      });
+    }
+
+    const deleteSql = "DELETE FROM master_school_document_type WHERE id = ?";
+    db.query(deleteSql, [id], (err, result) => {
+      if (err) {
+        console.error('Delete error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Delete failed',
+          error: err.message
+        });
+      }
+
+      if (result.affectedRows === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Document type not found'
+        });
+      }
+
+      res.json({
+        success: true,
+        message: 'School document type deleted successfully'
+      });
+    });
+  });
+});
+
+console.log('✅ Master School Document Type APIs loaded successfully');
+
+// =============================================
+// UPDATE SCHOOL PERMISSIONS - FIXED
+// =============================================
+app.put('/erp/schools/:school_id/permissions', async (req, res) => {
+    const { school_id } = req.params;
+    const { permissions, updated_by } = req.body;
+    const currentDateTime = getCurrentDateTime();
+
+    console.log('📝 Update Permissions Request:');
+    console.log('  school_id:', school_id);
+    console.log('  permissions:', permissions);
+    console.log('  updated_by:', updated_by);
+
+    // Validation
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+
+    if (!permissions || !Array.isArray(permissions)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Permissions must be an array'
+        });
+    }
+
+    try {
+        // Check if school exists
+        const checkSql = "SELECT id FROM school_registration WHERE school_id = ?";
+        const schoolExists = await new Promise((resolve, reject) => {
+            db.query(checkSql, [school_id], (err, result) => {
+                if (err) reject(err);
+                else resolve(result.length > 0);
+            });
+        });
+
+        if (!schoolExists) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        // ✅ Clean permissions - remove master-data and invalid entries
+        const cleanPermissions = permissions
+            .filter(id => id !== 'master-data' && id !== '[]' && id !== '' && id)
+            .filter(id => id && id.trim() !== '');
+
+        // ✅ Convert permissions array to TEXT string (comma separated)
+        const permissionsText = cleanPermissions.join(',');
+
+        // Update permissions in database
+        const sql = `
+            UPDATE school_registration 
+            SET 
+                permissions = ?,
+                updated_at = ?,
+                updated_by = ?
+            WHERE school_id = ?
+        `;
+
+        const result = await new Promise((resolve, reject) => {
+            db.query(sql, [permissionsText, currentDateTime, updated_by || 'super_admin', school_id], (err, result) => {
+                if (err) {
+                    console.error('Update error:', err);
+                    reject(err);
+                } else {
+                    console.log('✅ Permissions updated for school:', school_id);
+                    console.log('📝 New permissions:', permissionsText);
+                    resolve(result);
+                }
+            });
+        });
+
+        res.json({
+            success: true,
+            message: 'Permissions updated successfully',
+            data: {
+                school_id: school_id,
+                permissions: cleanPermissions,
+                updated_at: currentDateTime
+            }
+        });
+
+    } catch (error) {
+        console.error('Error updating permissions:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Failed to update permissions',
+            error: error.message
+        });
+    }
+});
+// =============================================
+// GET SCHOOL PERMISSIONS
+// =============================================
+// =============================================
+// GET SCHOOL PERMISSIONS - FIXED
+// =============================================
+app.get('/erp/schools/:school_id/permissions', async (req, res) => {
+    const { school_id } = req.params;
+
+    console.log('📝 Get Permissions Request for school:', school_id);
+
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+
+    try {
+        const sql = "SELECT permissions FROM school_registration WHERE school_id = ?";
+        
+        const result = await new Promise((resolve, reject) => {
+            db.query(sql, [school_id], (err, result) => {
+                if (err) {
+                    console.error('Error fetching permissions:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+
+        if (result.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'School not found'
+            });
+        }
+
+        // ✅ Parse permissions TEXT to array
+        let permissions = [];
+        if (result[0].permissions && typeof result[0].permissions === 'string') {
+            // ✅ Clean permissions - remove master-data and empty values
+            permissions = result[0].permissions
+                .split(',')
+                .filter(p => p && p.trim() !== '' && p !== 'master-data' && p !== '[]');
+        }
+
+        console.log('📝 Current permissions from DB:', permissions);
+
+        res.json({
+            success: true,
+            data: {
+                school_id: school_id,
+                permissions: permissions
+            }
+        });
+
+    } catch (error) {
+        console.error('Error fetching permissions:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Failed to fetch permissions',
+            error: error.message
+        });
+    }
+});
+
+
+// =============================================
+// UPDATE STAFF PERMISSIONS - API
+// =============================================
+app.put('/erp/staff/:id/permissions', async (req, res) => {
+    const staffId = req.params.id;
+    const { school_id } = req.query;
+    const { permissions, updated_by } = req.body;
+
+    console.log('📝 Update Staff Permissions Request:');
+    console.log('  staffId:', staffId);
+    console.log('  school_id:', school_id);
+    console.log('  permissions:', permissions);
+    console.log('  updated_by:', updated_by);
+
+    // ✅ VALIDATE school_id
+    if (!school_id) {
+        return res.status(400).json({
+            success: false,
+            message: 'School ID is required'
+        });
+    }
+
+    // ✅ VALIDATE staffId
+    if (!staffId) {
+        return res.status(400).json({
+            success: false,
+            message: 'Staff ID is required'
+        });
+    }
+
+    // ✅ VALIDATE permissions
+    if (!permissions || !Array.isArray(permissions)) {
+        return res.status(400).json({
+            success: false,
+            message: 'Permissions must be an array'
+        });
+    }
+
+    try {
+        // ✅ Check if staff exists and belongs to this school
+        const checkSql = "SELECT id, employee_id FROM staff WHERE id = ? AND school_id = ?";
+        const staffResult = await new Promise((resolve, reject) => {
+            db.query(checkSql, [staffId, school_id], (err, result) => {
+                if (err) {
+                    console.error('❌ Check error:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+
+        if (staffResult.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'Staff not found for this school'
+            });
+        }
+
+        const currentDateTime = getCurrentDateTime();
+
+        // ✅ Clean permissions - remove invalid entries
+        const cleanPermissions = permissions
+            .filter(id => id !== 'master-data' && id !== '[]' && id !== '' && id)
+            .filter(id => id && id.trim() !== '');
+
+        // ✅ Convert to JSON string for storage
+        const permissionsJSON = JSON.stringify(cleanPermissions);
+
+        // ✅ Update staff access_permission
+        const updateSql = `
+            UPDATE staff 
+            SET access_permission = ?,
+                updated_at = ?,
+                updated_by = ?
+            WHERE id = ? AND school_id = ?
+        `;
+
+        const updateResult = await new Promise((resolve, reject) => {
+            db.query(updateSql, [
+                permissionsJSON,
+                currentDateTime,
+                updated_by || 'admin',
+                staffId,
+                school_id
+            ], (err, result) => {
+                if (err) {
+                    console.error('❌ Update error:', err);
+                    reject(err);
+                } else {
+                    resolve(result);
+                }
+            });
+        });
+
+        console.log('✅ Staff permissions updated successfully:', staffId);
+
+        res.json({
+            success: true,
+            message: 'Staff permissions updated successfully',
+            data: {
+                staff_id: staffId,
+                permissions: cleanPermissions,
+                updated_at: currentDateTime
+            }
+        });
+
+    } catch (error) {
+        console.error('❌ Error updating staff permissions:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Failed to update permissions',
+            error: error.message
+        });
+    }
+});
+
+// =============================================
+// GET STUDENT FEE BREAKDOWN - COMPLETE FIXED
+// =============================================
+
+// =============================================
+// STUDENT FEE BREAKDOWN V2 - WITH TRANSPORT FEE
+// =============================================
+app.get('/erp/student-fee-breakdown-v2/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { class_id, section_id, session_id, month, school_id } = req.query;
+
+  console.log('📊 Fee Breakdown V2 Request:', { student_id, class_id, section_id, session_id, month, school_id });
+
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+
+  // ✅ STEP 1: Get student details with transport info
+  const studentSql = `
+    SELECT 
+      sr.joining_date,
+      sd.transport_required,
+      sd.distance_range,
+      sd.transport_type_id
+    FROM student_registration sr
+    LEFT JOIN student_details sd ON sr.student_id = sd.student_id AND sr.school_id = sd.school_id
+    WHERE sr.student_id = ? AND sr.school_id = ?
+  `;
+
+  db.query(studentSql, [student_id, school_id], (err, studentResult) => {
+    if (err) {
+      console.error('Error fetching student:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+
+    if (studentResult.length === 0) {
+      return res.status(404).json({ success: false, message: 'Student not found' });
+    }
+
+    const student = studentResult[0];
+    const joiningDate = student.joining_date;
+    const transportRequired = student.transport_required === 'Yes';
+    const distanceRange = student.distance_range || '';
+    const currentMonth = new Date().getMonth();
+    const requestedMonthIndex = allMonths.indexOf(month);
+    const joinMonth = joiningDate ? new Date(joiningDate).getMonth() : 0;
+
+    // ✅ If joined after this month, no fees
+    if (joinMonth > requestedMonthIndex) {
+      return res.json({
+        success: true,
+        data: {
+          student_id: student_id,
+          fees: [],
+          summary: {
+            total_amount: 0,
+            total_paid: 0,
+            total_due: 0,
+            previous_due: 0,
+            total_advance: 0,
+            total_discount: 0,
+            total_late_fine: 0,
+            transport_fee: 0,
+            payment_status: 'Not Applicable (Joined after this month)',
+            due_breakdown: []
+          }
+        }
+      });
+    }
+
+    // ✅ STEP 2: Get regular fees
+    const regularSql = `
+      SELECT 
+        fs.fee_structure_id,
+        fs.fee_name_id,
+        fn.fee_name,
+        fs.amount,
+        fs.fee_plan_id,
+        fp.fee_name as plan_name
+      FROM master_fee_structure fs
+      LEFT JOIN master_fee_name fn ON fs.fee_name_id = fn.fee_name_id
+      LEFT JOIN master_fee_plans fp ON fs.fee_plan_id = fp.fee_plan_id
+      WHERE fs.class_id = ? AND fs.school_id = ? AND fs.status = 'Active'
+    `;
+
+    db.query(regularSql, [class_id, school_id], (err, regularFees) => {
+      if (err) {
+        console.error('Error fetching regular fees:', err);
+        return res.status(500).json({ success: false, error: err.message });
+      }
+
+      // ✅ STEP 3: Get add-on fees
+      const addOnSql = `
+        SELECT 
+          af.add_on_fee_id,
+          af.fee_name_id,
+          fn.fee_name,
+          af.amount,
+          af.month
+        FROM master_add_on_fee af
+        LEFT JOIN master_fee_name fn ON af.fee_name_id = fn.fee_name_id
+        WHERE af.class_id = ? AND af.month = ? AND af.school_id = ? AND af.status = 'Active'
+      `;
+
+      db.query(addOnSql, [class_id, month, school_id], (err, addOnFees) => {
+        if (err) {
+          console.error('Error fetching add-on fees:', err);
+          return res.status(500).json({ success: false, error: err.message });
+        }
+
+        let allFees = [];
+        let totalAmount = 0;
+        let transportFeeAmount = 0;
+
+        // ✅ Add regular fees
+        regularFees.forEach(fee => {
+          const amount = parseFloat(fee.amount) || 0;
+          allFees.push({
+            fee_structure_id: fee.fee_structure_id,
+            fee_name_id: fee.fee_name_id,
+            fee_name: fee.fee_name,
+            fee_type: 'regular',
+            amount: amount,
+            paid_amount: 0,
+            due_amount: amount,
+            is_paid: false,
+            plan_name: fee.plan_name
+          });
+          totalAmount += amount;
+        });
+
+        // ✅ Add add-on fees
+        addOnFees.forEach(fee => {
+          const amount = parseFloat(fee.amount) || 0;
+          allFees.push({
+            add_on_fee_id: fee.add_on_fee_id,
+            fee_name_id: fee.fee_name_id,
+            fee_name: fee.fee_name,
+            fee_type: 'add_on',
+            amount: amount,
+            paid_amount: 0,
+            due_amount: amount,
+            is_paid: false,
+            month: fee.month
+          });
+          totalAmount += amount;
+        });
+
+        // ✅ STEP 4: GET TRANSPORT FEE
+        let transportFeeFromAPI = 0;
+
+        if (transportRequired && distanceRange) {
+          const transportSql = `
+            SELECT amount 
+            FROM transport_fee_master 
+            WHERE distance_range = ? AND school_id = ? AND status = 'Active'
+            LIMIT 1
+          `;
+
+          db.query(transportSql, [distanceRange, school_id], (err, transportResult) => {
+            if (err) {
+              console.error('Error fetching transport fee:', err);
+            } else if (transportResult.length > 0) {
+              transportFeeFromAPI = parseFloat(transportResult[0].amount) || 0;
+              transportFeeAmount = transportFeeFromAPI;
+              totalAmount += transportFeeFromAPI;
+
+              // Add transport fee to fees list
+              allFees.push({
+                fee_structure_id: 'transport_fee',
+                fee_name_id: 'transport_fee',
+                fee_name: `Transport Fee (${distanceRange})`,
+                fee_type: 'transport',
+                amount: transportFeeFromAPI,
+                paid_amount: 0,
+                due_amount: transportFeeFromAPI,
+                is_paid: false,
+                distance_range: distanceRange
+              });
+            }
+
+            // ✅ STEP 5: Get payments
+            getPaymentsAndFinalize();
+          });
+        } else {
+          // No transport fee
+          getPaymentsAndFinalize();
+        }
+
+        // ✅ STEP 5: Get payments and finalize
+        function getPaymentsAndFinalize() {
+          const paymentsSql = `
+            SELECT 
+              month,
+              COALESCE(SUM(paid_amount), 0) as paid_amount,
+              COALESCE(SUM(discount_amount), 0) as discount_amount,
+              COALESCE(SUM(late_fine_amount), 0) as late_fine_amount,
+              COALESCE(SUM(advance_amount), 0) as advance_amount,
+              COALESCE(SUM(previous_due), 0) as previous_due
+            FROM fee_payments
+            WHERE student_id = ? 
+              AND class_id = ? 
+              AND section_id = ? 
+              AND session_id = ? 
+              AND status = 'Active'
+            GROUP BY month
+          `;
+
+          db.query(paymentsSql, [student_id, class_id, section_id, session_id], (err, payments) => {
+            if (err) {
+              console.error('Error fetching payments:', err);
+              return res.status(500).json({ success: false, error: err.message });
+            }
+
+            // ✅ STEP 6: Calculate total paid and due
+            let totalPaidAllMonths = 0;
+            let totalDiscountAllMonths = 0;
+            let totalLateFineAllMonths = 0;
+            let totalAdvanceFromDB = 0;
+            let previousDueTotal = 0;
+            let dueBreakdown = [];
+
+            payments.forEach(p => {
+              totalPaidAllMonths += parseFloat(p.paid_amount) || 0;
+              totalDiscountAllMonths += parseFloat(p.discount_amount) || 0;
+              totalLateFineAllMonths += parseFloat(p.late_fine_amount) || 0;
+              totalAdvanceFromDB += parseFloat(p.advance_amount) || 0;
+            });
+
+            // ✅ Calculate previous due
+            for (let m = joinMonth; m < requestedMonthIndex; m++) {
+              const monthName = allMonths[m];
+              const payment = payments.find(p => p.month === monthName);
+              
+              let monthPaid = 0;
+              let monthDiscount = 0;
+              let monthLateFine = 0;
+              
+              if (payment) {
+                monthPaid = parseFloat(payment.paid_amount) || 0;
+                monthDiscount = parseFloat(payment.discount_amount) || 0;
+                monthLateFine = parseFloat(payment.late_fine_amount) || 0;
+              }
+
+              const monthTotal = totalAmount; // Includes transport
+              const monthNetPayable = monthTotal - monthDiscount + monthLateFine;
+              const monthDue = monthNetPayable - monthPaid;
+
+              if (monthDue > 0) {
+                previousDueTotal += monthDue;
+                dueBreakdown.push({
+                  month: monthName,
+                  amount: monthDue
+                });
+              }
+            }
+
+            // ✅ Current month values
+            const currentMonthPayment = payments.find(p => p.month === month);
+            let totalPaidCurrentMonth = 0;
+            let totalDiscountCurrentMonth = 0;
+            let totalLateFineCurrentMonth = 0;
+            
+            if (currentMonthPayment) {
+              totalPaidCurrentMonth = parseFloat(currentMonthPayment.paid_amount) || 0;
+              totalDiscountCurrentMonth = parseFloat(currentMonthPayment.discount_amount) || 0;
+              totalLateFineCurrentMonth = parseFloat(currentMonthPayment.late_fine_amount) || 0;
+            }
+
+            // ✅ Calculate final advance
+            let finalAdvance = 0;
+            const totalFeeAllMonths = totalAmount * (requestedMonthIndex - joinMonth + 1);
+            if (totalPaidAllMonths > totalFeeAllMonths) {
+              finalAdvance = totalPaidAllMonths - totalFeeAllMonths;
+            }
+            if (totalAdvanceFromDB > 0 && finalAdvance === 0) {
+              finalAdvance = totalAdvanceFromDB;
+            }
+
+            // ✅ Current month due
+            const currentMonthNetPayable = totalAmount - totalDiscountCurrentMonth + totalLateFineCurrentMonth;
+            let currentMonthDue = currentMonthNetPayable - totalPaidCurrentMonth - finalAdvance + previousDueTotal;
+            if (currentMonthDue < 0) currentMonthDue = 0;
+
+            // ✅ Payment status
+            let paymentStatus = 'Not Paid';
+            if (requestedMonthIndex > currentMonth) {
+              paymentStatus = 'Future Month';
+            } else if (currentMonthDue <= 0 && totalPaidCurrentMonth > 0) {
+              paymentStatus = 'Paid';
+            } else if (totalPaidCurrentMonth > 0) {
+              paymentStatus = 'Partial';
+            }
+
+            console.log('📊 Final Summary:');
+            console.log('  Total Amount:', totalAmount);
+            console.log('  Transport Fee:', transportFeeAmount);
+            console.log('  Total Paid:', totalPaidCurrentMonth);
+            console.log('  Previous Due:', previousDueTotal);
+            console.log('  Advance:', finalAdvance);
+            console.log('  Current Due:', currentMonthDue);
+            console.log('  Status:', paymentStatus);
+
+            // ✅ FINAL RESPONSE
+            res.json({
+              success: true,
+              data: {
+                student_id: student_id,
+                class_id: class_id,
+                section_id: section_id,
+                session_id: session_id,
+                month: month,
+                joining_date: joiningDate,
+                fees: allFees,
+                summary: {
+                  total_amount: totalAmount - transportFeeAmount, // Regular + Add-on
+                  total_paid: totalPaidCurrentMonth,
+                  total_due: currentMonthDue,
+                  previous_due: previousDueTotal,
+                  total_advance: finalAdvance,
+                  total_discount: totalDiscountCurrentMonth,
+                  total_late_fine: totalLateFineCurrentMonth,
+                  transport_fee: transportFeeAmount,
+                  payment_status: paymentStatus,
+                  due_breakdown: dueBreakdown
+                }
+              }
+            });
+          });
+        }
+      });
+    });
+  });
+});
+
+
+// =============================================
+// ADMIT CARD API - WITH SCHOOL ID (COMPLETE FIXED)
+// =============================================
+
+// =============================================
+// 1. GET STUDENTS FOR ADMIT CARD
+// =============================================
+app.get('/erp/admit-card-students', (req, res) => {
+  const { class_id, section_id, session_id, school_id } = req.query;
+  
+  console.log('📊 Fetching students for admit card:', { class_id, section_id, session_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!class_id || !section_id || !session_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'Class, Section and Session are required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      sr.student_id,
+      sr.student_name,
+      sr.mobile_number,
+      sr.admission_No,
+      sr.registration_id,
+      sr.email,
+      sr.address,
+      sr.dob,
+      sd.class_roll_number,
+      sd.class_id,
+      sd.section_id,
+      sd.session_id,
+      spd.father_name,
+      spd.mother_name,
+      spd.guardian_name,
+      spd.guardian_phone,
+      spd.parent_mobile_number
+    FROM student_registration sr
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id 
+      AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id 
+      AND sr.school_id = spd.school_id
+    WHERE sd.class_id = ? 
+      AND sd.section_id = ? 
+      AND sd.session_id = ?
+      AND sr.school_id = ?
+      AND sr.status = 'Active'
+      AND sd.status = 'Active'
+    ORDER BY sd.class_roll_number ASC
+  `;
+  
+  const params = [class_id, section_id, session_id, school_id];
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching students:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+    
+    console.log(`✅ Found ${result.length} students for admit card`);
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+});
+
+// =============================================
+// 2. GET EXAM SUBJECTS FOR ADMIT CARD (FIXED)
+// =============================================
+app.get('/erp/admit-card-subjects', (req, res) => {
+  const { exam_id, school_id } = req.query;
+  
+  console.log('📊 Fetching exam subjects for admit card:', { exam_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!exam_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'Exam ID is required'
+    });
+  }
+  
+  // ✅ FIXED: Removed subject_code
+  const sql = `
+    SELECT 
+      es.id,
+      es.exam_id,
+      es.subject_id,
+      es.total_marks,
+      es.passing_marks,
+      s.subject_name
+    FROM exam_subjects es
+    INNER JOIN master_subjects s ON es.subject_id = s.subject_id
+    WHERE es.exam_id = ? AND es.school_id = ?
+    ORDER BY s.subject_name ASC
+  `;
+  
+  db.query(sql, [exam_id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching exam subjects:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+    
+    console.log(`✅ Found ${result.length} subjects for admit card`);
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+});
+
+// =============================================
+// 3. GET EXAM DETAILS FOR ADMIT CARD
+// =============================================
+app.get('/erp/admit-card-exam-details/:exam_id', (req, res) => {
+  const { exam_id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching exam details for admit card:', { exam_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      e.*,
+      cm.class_name,
+      sm.section_name,
+      sess.session_name
+    FROM exam_master e
+    LEFT JOIN class_master cm ON e.class_id = cm.class_id
+    LEFT JOIN section_master sm ON e.section_id = sm.section_id
+    LEFT JOIN master_session sess ON e.session_id = sess.session_id
+    WHERE e.id = ? AND e.school_id = ?
+  `;
+  
+  db.query(sql, [exam_id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching exam details:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// =============================================
+// 4. GET SINGLE STUDENT DETAILS FOR ADMIT CARD
+// =============================================
+app.get('/erp/admit-card-student/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching student details for admit card:', { student_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      sr.*,
+      sd.class_roll_number,
+      sd.class_id,
+      sd.section_id,
+      sd.session_id,
+      spd.father_name,
+      spd.mother_name,
+      spd.guardian_name,
+      spd.guardian_phone,
+      spd.parent_mobile_number,
+      spd.father_occupation,
+      spd.mother_occupation
+    FROM student_registration sr
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id 
+      AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id 
+      AND sr.school_id = spd.school_id
+    WHERE sr.student_id = ? AND sr.school_id = ?
+  `;
+  
+  db.query(sql, [student_id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching student:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// =============================================
+// 5. GET SCHOOL PROFILE FOR ADMIT CARD
+// =============================================
+app.get('/erp/admit-card-school-profile', (req, res) => {
+  const { school_id } = req.query;
+  
+  console.log('📊 Fetching school profile for admit card:', { school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      school_name,
+      school_code,
+      address,
+      city,
+      district,
+      state,
+      pincode,
+      country,
+      mobile,
+      email,
+      website,
+      school_logo_url,
+      principal_name,
+      principal_mobile
+    FROM school_registration
+    WHERE school_id = ?
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching school profile:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'School not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      data: result[0]
+    });
+  });
+});
+
+// =============================================
+// 6. GET COMPLETE ADMIT CARD DATA
+// =============================================
+app.get('/erp/admit-card-data/:student_id', (req, res) => {
+  const { student_id } = req.params;
+  const { exam_id, school_id } = req.query;
+  
+  console.log('📊 Fetching admit card data:', { student_id, exam_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!exam_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'Exam ID is required'
+    });
+  }
+  
+  // Get student details
+  const studentSql = `
+    SELECT 
+      sr.*,
+      sd.class_roll_number,
+      sd.class_id,
+      sd.section_id,
+      sd.session_id,
+      spd.father_name,
+      spd.mother_name,
+      spd.guardian_name,
+      spd.guardian_phone,
+      spd.parent_mobile_number
+    FROM student_registration sr
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id 
+      AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id 
+      AND sr.school_id = spd.school_id
+    WHERE sr.student_id = ? AND sr.school_id = ?
+  `;
+  
+  db.query(studentSql, [student_id, school_id], (err, studentResult) => {
+    if (err) {
+      console.error('❌ Error fetching student:', err);
+      return res.status(500).json({
+        success: false,
+        error: err.message
+      });
+    }
+    
+    if (studentResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student not found'
+      });
+    }
+    
+    // Get exam details
+    const examSql = `
+      SELECT 
+        e.*,
+        cm.class_name,
+        sm.section_name,
+        sess.session_name
+      FROM exam_master e
+      LEFT JOIN class_master cm ON e.class_id = cm.class_id
+      LEFT JOIN section_master sm ON e.section_id = sm.section_id
+      LEFT JOIN master_session sess ON e.session_id = sess.session_id
+      WHERE e.id = ? AND e.school_id = ?
+    `;
+    
+    db.query(examSql, [exam_id, school_id], (err, examResult) => {
+      if (err) {
+        console.error('❌ Error fetching exam:', err);
+        return res.status(500).json({
+          success: false,
+          error: err.message
+        });
+      }
+      
+      if (examResult.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Exam not found'
+        });
+      }
+      
+      // Get exam subjects
+      const subjectSql = `
+        SELECT s.subject_name
+        FROM exam_subjects es
+        INNER JOIN master_subjects s ON es.subject_id = s.subject_id
+        WHERE es.exam_id = ? AND es.school_id = ?
+        ORDER BY s.subject_name ASC
+      `;
+      
+      db.query(subjectSql, [exam_id, school_id], (err, subjectResult) => {
+        if (err) {
+          console.error('❌ Error fetching subjects:', err);
+          return res.status(500).json({
+            success: false,
+            error: err.message
+          });
+        }
+        
+        // Get school profile
+        const schoolSql = `
+          SELECT school_name, address, city, state, pincode, mobile, email, school_logo_url
+          FROM school_registration
+          WHERE school_id = ?
+        `;
+        
+        db.query(schoolSql, [school_id], (err, schoolResult) => {
+          if (err) {
+            console.error('❌ Error fetching school:', err);
+            return res.status(500).json({
+              success: false,
+              error: err.message
+            });
+          }
+          
+          res.json({
+            success: true,
+            data: {
+              student: studentResult[0],
+              exam: examResult[0],
+              subjects: subjectResult || [],
+              school: schoolResult[0] || null
+            }
+          });
+        });
+      });
+    });
+  });
+});
+
+// =============================================
+// 7. BULK ADMIT CARD DATA
+// =============================================
+app.post('/erp/admit-card/bulk', async (req, res) => {
+  const { class_id, section_id, session_id, exam_id, school_id } = req.body;
+  
+  console.log('📊 Generating bulk admit cards:', { class_id, section_id, session_id, exam_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  try {
+    // Get students
+    const studentSql = `
+      SELECT 
+        sr.student_id,
+        sr.student_name,
+        sr.admission_No,
+        sr.registration_id,
+        sd.class_roll_number,
+        spd.father_name,
+        spd.mother_name
+      FROM student_registration sr
+      INNER JOIN student_details sd ON sr.student_id = sd.student_id 
+        AND sr.school_id = sd.school_id
+      LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id 
+        AND sr.school_id = spd.school_id
+      WHERE sd.class_id = ? 
+        AND sd.section_id = ? 
+        AND sd.session_id = ?
+        AND sr.school_id = ?
+        AND sr.status = 'Active'
+      ORDER BY sd.class_roll_number ASC
+    `;
+    
+    const students = await new Promise((resolve, reject) => {
+      db.query(studentSql, [class_id, section_id, session_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+    
+    // Get exam details
+    const examSql = `
+      SELECT e.*, GROUP_CONCAT(s.subject_name SEPARATOR ', ') as subjects
+      FROM exam_master e
+      LEFT JOIN exam_subjects es ON e.id = es.exam_id
+      LEFT JOIN master_subjects s ON es.subject_id = s.subject_id
+      WHERE e.id = ? AND e.school_id = ?
+      GROUP BY e.id
+    `;
+    
+    const examDetails = await new Promise((resolve, reject) => {
+      db.query(examSql, [exam_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+    
+    // Get school profile
+    const schoolSql = `
+      SELECT school_name, address, city, state, pincode, mobile, email, school_logo_url
+      FROM school_registration
+      WHERE school_id = ?
+    `;
+    
+    const schoolProfile = await new Promise((resolve, reject) => {
+      db.query(schoolSql, [school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+    
+    res.json({
+      success: true,
+      data: {
+        students: students,
+        exam: examDetails,
+        school: schoolProfile,
+        count: students.length
+      }
+    });
+    
+  } catch (error) {
+    console.error('❌ Error generating bulk admit cards:', error);
+    res.status(500).json({
+      success: false,
+      error: error.message
+    });
+  }
+});
+
+console.log('✅ Admit Card APIs loaded successfully');
+
+
+// =============================================
+// EXAM RESULT ENTRY API - WITH SCHOOL ID
+// =============================================
+
+// =============================================
+// 1. GET STUDENTS FOR RESULT ENTRY - WITH SCHOOL ID
+// =============================================
+// =============================================
+// =============================================
+// GET STUDENTS FOR RESULT ENTRY - WITH SCHOOL ID (COMPLETE FIX)
+// =============================================
+// =============================================
+// GET STUDENTS FOR RESULT ENTRY - WITH SCHOOL ID (FIXED)
+// =============================================
+app.get('/erp/exam-students', (req, res) => {
+  const { class_id, section_id, session_id, school_id } = req.query;
+  
+  console.log('📊 ========================================');
+  console.log('📊 Fetching exam students:');
+  console.log('📊 class_id:', class_id);
+  console.log('📊 section_id:', section_id);
+  console.log('📊 session_id:', session_id);
+  console.log('📊 school_id:', school_id);
+  console.log('📊 ========================================');
+  
+  // ✅ VALIDATE
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!class_id || !section_id || !session_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Class, Section and Session are required' 
+    });
+  }
+  
+  // ✅ FIXED: Removed father_name, mother_name from sr (they are in spd)
+  const sql = `
+    SELECT 
+      sr.student_id,
+      sr.student_name,
+      sr.mobile_number,
+      sr.admission_No,
+      sr.registration_id,
+      sr.email,
+      sr.school_id,
+      sd.class_roll_number,
+      sd.class_id,
+      sd.section_id,
+      sd.session_id,
+      spd.father_name,
+      spd.mother_name,
+      spd.parent_mobile_number,
+      spd.guardian_name,
+      spd.guardian_phone
+    FROM student_registration sr
+    INNER JOIN student_details sd ON sr.student_id = sd.student_id 
+      AND sr.school_id = sd.school_id
+    LEFT JOIN student_parent_details spd ON sr.student_id = spd.student_id 
+      AND sr.school_id = spd.school_id
+    WHERE sd.class_id = ? 
+      AND sd.section_id = ? 
+      AND sd.session_id = ?
+      AND sr.school_id = ?
+      AND sr.status = 'Active'
+      AND sd.status = 'Active'
+    ORDER BY sd.class_roll_number ASC
+  `;
+  
+  const params = [class_id, section_id, session_id, school_id];
+  
+  console.log('📝 SQL Query:', sql);
+  console.log('📝 Params:', params);
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching students:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    console.log(`✅ Found ${result.length} students`);
+    console.log('📊 Students:', JSON.stringify(result, null, 2));
+    
+    res.json({ 
+      success: true, 
+      data: result 
+    });
+  });
+});
+
+// =============================================
+// 2. GET EXAM RESULTS - WITH SCHOOL ID
+// =============================================
+// =============================================
+// EXAM RESULTS - WITH SCHOOL ID FILTER
+// =============================================
+app.get('/erp/exam-results', (req, res) => {
+  const { exam_id, school_id } = req.query;
+  
+  console.log('📊 Fetching exam results:', { exam_id, school_id });
+  
+  let sql = `
+    SELECT 
+      r.*,
+      s.subject_name,
+      sr.student_name,
+      sd.class_roll_number,
+      cm.class_name,
+      sm.section_name,
+      em.exam_name
+    FROM result_master r
+    LEFT JOIN master_subjects s ON r.subject_id = s.subject_id
+    LEFT JOIN student_registration sr ON r.student_id = sr.student_id
+    LEFT JOIN student_details sd ON r.student_id = sd.student_id
+    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+    LEFT JOIN exam_master em ON r.exam_id = em.exam_id
+    WHERE 1=1
+  `;
+  const params = [];
+  
+  // ✅ ADD exam_id filter
+  if (exam_id && exam_id !== 'undefined' && exam_id !== 'null' && exam_id !== '') {
+    sql += " AND r.exam_id = ?";
+    params.push(exam_id);
+  }
+  
+  // ✅ ADD school_id filter
+  if (school_id && school_id !== 'undefined' && school_id !== 'null' && school_id !== '') {
+    sql += " AND r.school_id = ?";
+    params.push(school_id);
+  } else {
+    // ✅ If no school_id, return empty array (security)
+    return res.json({ success: true, data: [] });
+  }
+  
+  sql += " ORDER BY r.id DESC";
+  
+  console.log('📝 SQL:', sql);
+  console.log('📝 Params:', params);
+  
+  db.query(sql, params, (err, result) => {
+    if (err) {
+      console.error('Error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    // ✅ Group results by student
+    const grouped = {};
+    result.forEach(row => {
+      if (!grouped[row.student_id]) {
+        grouped[row.student_id] = {
+          student_id: row.student_id,
+          student_name: row.student_name,
+          class_roll_number: row.class_roll_number,
+          class_name: row.class_name,
+          section_name: row.section_name,
+          exam_name: row.exam_name,
+          total_marks: 0,
+          obtained_marks: 0,
+          subjects: []
+        };
+      }
+      grouped[row.student_id].subjects.push({
+        subject_name: row.subject_name,
+        total_marks: row.total_marks,
+        obtained_marks: row.obtained_marks,
+        percentage: row.percentage,
+        grade: row.grade,
+        status: row.subject_status
+      });
+      grouped[row.student_id].total_marks += parseFloat(row.total_marks) || 0;
+      grouped[row.student_id].obtained_marks += parseFloat(row.obtained_marks) || 0;
+    });
+    
+    // ✅ Calculate overall percentage and result
+    Object.values(grouped).forEach(student => {
+      student.percentage = student.total_marks > 0 ? 
+        ((student.obtained_marks / student.total_marks) * 100).toFixed(2) : 0;
+      student.result_status = student.subjects.some(s => s.status === 'Fail') ? 'Fail' : 'Pass';
+      // Calculate grade
+      const percentage = parseFloat(student.percentage);
+      if (percentage >= 85) student.grade = 'A';
+      else if (percentage >= 70) student.grade = 'B';
+      else if (percentage >= 50) student.grade = 'C';
+      else if (percentage >= 35) student.grade = 'D';
+      else student.grade = 'F';
+    });
+    
+    console.log(`✅ Found ${Object.keys(grouped).length} students for exam:`, exam_id);
+    res.json({ success: true, data: Object.values(grouped) });
+  });
+});
+
+// =============================================
+// 3. SAVE STUDENT RESULT - WITH SCHOOL ID
+// =============================================
+app.post('/erp/save-result', (req, res) => {
+  const { 
+    exam_id, 
+    student_id, 
+    subject_id, 
+    obtained_marks, 
+    total_marks, 
+    passing_marks, 
+    created_by,
+    school_id 
+  } = req.body;
+  
+  console.log('📝 Saving result:', { exam_id, student_id, subject_id, school_id });
+  
+  // ✅ VALIDATE school_id
+  if (!school_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'School ID is required' 
+    });
+  }
+  
+  if (!exam_id || !student_id || !subject_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Missing required fields' 
+    });
+  }
+  
+  // ✅ Check if exam belongs to this school
+  const checkExamSql = "SELECT id FROM exam_master WHERE id = ? AND school_id = ?";
+  db.query(checkExamSql, [exam_id, school_id], (err, examResult) => {
+    if (err) {
+      console.error('❌ Exam check error:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    if (examResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Exam not found for this school'
+      });
+    }
+    
+    const currentDateTime = getCurrentDateTime();
+    const percentage = (obtained_marks / total_marks) * 100;
+    const subject_status = obtained_marks >= passing_marks ? 'Pass' : 'Fail';
+    
+    // Get grade from grade_master
+    const gradeSql = "SELECT grade FROM grade_master WHERE ? BETWEEN min_marks AND max_marks AND status = 'Active' LIMIT 1";
+    db.query(gradeSql, [percentage], (err, gradeResult) => {
+      if (err) {
+        console.error('❌ Error fetching grade:', err);
+        return res.status(500).json({ 
+          success: false, 
+          error: err.message 
+        });
+      }
+      const grade = gradeResult?.length > 0 ? gradeResult[0].grade : 'N/A';
+      
+      // ✅ Check if result exists
+      const checkSql = "SELECT id FROM result_master WHERE exam_id = ? AND student_id = ? AND subject_id = ? AND school_id = ?";
+      db.query(checkSql, [exam_id, student_id, subject_id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Check error:', err);
+          return res.status(500).json({ 
+            success: false, 
+            error: err.message 
+          });
+        }
+        
+        if (result.length > 0) {
+          // ✅ UPDATE existing result
+          const updateSql = `
+            UPDATE result_master 
+            SET obtained_marks = ?, 
+                percentage = ?, 
+                grade = ?, 
+                subject_status = ?, 
+                updated_by = ?, 
+                updated_at = ?
+            WHERE id = ? AND school_id = ?
+          `;
+          db.query(updateSql, [
+            obtained_marks, 
+            percentage.toFixed(2), 
+            grade, 
+            subject_status, 
+            created_by || 'admin', 
+            currentDateTime, 
+            result[0].id,
+            school_id
+          ], (err) => {
+            if (err) {
+              console.error('❌ Update error:', err);
+              return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+              });
+            }
+            console.log('✅ Result updated successfully');
+            res.json({ 
+              success: true, 
+              message: 'Result updated successfully' 
+            });
+          });
+        } else {
+          // ✅ INSERT new result
+          const result_id = `RES${Date.now()}${Math.floor(Math.random() * 1000)}`;
+          const insertSql = `
+            INSERT INTO result_master 
+            (result_id, exam_id, student_id, subject_id, school_id, total_marks, 
+             obtained_marks, percentage, grade, subject_status, created_at, created_by)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `;
+          db.query(insertSql, [
+            result_id, 
+            exam_id, 
+            student_id, 
+            subject_id, 
+            school_id,
+            total_marks, 
+            obtained_marks, 
+            percentage.toFixed(2), 
+            grade, 
+            subject_status, 
+            currentDateTime, 
+            created_by || 'admin'
+          ], (err) => {
+            if (err) {
+              console.error('❌ Insert error:', err);
+              return res.status(500).json({ 
+                success: false, 
+                error: err.message 
+              });
+            }
+            console.log('✅ Result saved successfully');
+            res.json({ 
+              success: true, 
+              message: 'Result saved successfully' 
+            });
+          });
+        }
+      });
+    });
+  });
+});
+
+// =============================================
+// 4. GET STUDENT MARKSHEET - WITH SCHOOL ID
+// =============================================
+app.get('/erp/student-marksheet', (req, res) => {
+  const { exam_id, student_id, school_id } = req.query;
+  
+  console.log('📊 Fetching marksheet:', { exam_id, student_id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!exam_id || !student_id) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Exam ID and Student ID are required' 
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      r.*,
+      s.subject_name,
+      sr.student_name,
+      sd.class_roll_number,
+      cm.class_name,
+      sm.section_name,
+      em.exam_name
+    FROM result_master r
+    LEFT JOIN master_subjects s ON r.subject_id = s.subject_id
+    LEFT JOIN student_registration sr ON r.student_id = sr.student_id
+    LEFT JOIN student_details sd ON r.student_id = sd.student_id
+    LEFT JOIN class_master cm ON sd.class_id = cm.class_id
+    LEFT JOIN section_master sm ON sd.section_id = sm.section_id
+    LEFT JOIN exam_master em ON r.exam_id = em.exam_id
+    WHERE r.exam_id = ? AND r.student_id = ? AND r.school_id = ?
+  `;
+  
+  db.query(sql, [exam_id, student_id, school_id], (err, result) => {
+    if (err) {
+      console.error('❌ Error fetching student marksheet:', err);
+      return res.status(500).json({ 
+        success: false, 
+        error: err.message 
+      });
+    }
+    
+    if (result.length === 0) {
+      return res.json({ 
+        success: true, 
+        data: null, 
+        message: 'No results found' 
+      });
+    }
+    
+    const studentInfo = {
+      student_name: result[0].student_name,
+      student_id: student_id,
+      class_roll_number: result[0].class_roll_number,
+      class_name: result[0].class_name,
+      section_name: result[0].section_name,
+      exam_name: result[0].exam_name,
+      total_marks: 0,
+      obtained_marks: 0,
+      subjects: []
+    };
+    
+    result.forEach(row => {
+      studentInfo.subjects.push({
+        subject_name: row.subject_name,
+        total_marks: row.total_marks,
+        obtained_marks: row.obtained_marks,
+        percentage: row.percentage,
+        grade: row.grade,
+        status: row.subject_status
+      });
+      studentInfo.total_marks += parseFloat(row.total_marks) || 0;
+      studentInfo.obtained_marks += parseFloat(row.obtained_marks) || 0;
+    });
+    
+    studentInfo.percentage = studentInfo.total_marks > 0 ? 
+      ((studentInfo.obtained_marks / studentInfo.total_marks) * 100).toFixed(2) : 0;
+    studentInfo.result = studentInfo.subjects.some(s => s.status === 'Fail') ? 'Fail' : 'Pass';
+    studentInfo.grade = studentInfo.subjects[0]?.grade || 'N/A';
+    
+    console.log('✅ Marksheet generated for student:', student_id);
+    res.json({ success: true, data: studentInfo });
+  });
+});
+
+console.log('✅ Exam Result Entry APIs with School ID loaded');
+
+
+// =============================================
+// SAVE BULK PAYMENT - COMPLETE FIXED V2
+// =============================================
+
+// =============================================
+// SAVE BULK PAYMENT V2 - WITH TRANSPORT FEE SUPPORT
+// =============================================
+app.post('/erp/save-bulk-payment-v2', async (req, res) => {
+  const { 
+    student_id, class_id, section_id, session_id, month, school_id,
+    payment_date, payment_method, receipt_number,
+    transaction_id, remarks, created_by,
+    total_amount,
+    discount_amount,
+    late_fine_amount,
+    net_amount
+  } = req.body;
+
+  console.log('📊 Save Bulk Payment V2:', { 
+    student_id, month, total_amount, discount_amount, late_fine_amount
+  });
+
+  const currentDateTime = getCurrentDateTime();
+  const year = new Date().getFullYear();
+  const finalReceiptNumber = receipt_number || `RCPT${Date.now()}`;
+
+  if (!student_id || !total_amount || total_amount <= 0 || !payment_method) {
+    return res.status(400).json({ 
+      success: false, 
+      message: 'Student ID, valid amount and payment method are required' 
+    });
+  }
+
+  try {
+    const payment_id = await generateMasterId(db, 'fee_payments', 'PAY', 'payment_id');
+
+    // ✅ GET TOTAL FEE FOR THIS MONTH (Regular + Add-on)
+    const regularFeeSql = `
+      SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+      FROM master_fee_structure 
+      WHERE class_id = ? AND school_id = ? AND status = 'Active'
+    `;
+
+    const regularResult = await new Promise((resolve, reject) => {
+      db.query(regularFeeSql, [class_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+    const regularFee = parseFloat(regularResult?.total || 0);
+
+    // ✅ GET ADD-ON FEE FOR THIS MONTH
+    const addOnFeeSql = `
+      SELECT COALESCE(SUM(CAST(amount AS DECIMAL(10,2))), 0) as total 
+      FROM master_add_on_fee 
+      WHERE class_id = ? AND month = ? AND school_id = ? AND status = 'Active'
+    `;
+
+    const addOnResult = await new Promise((resolve, reject) => {
+      db.query(addOnFeeSql, [class_id, month, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+    const addOnFee = parseFloat(addOnResult?.total || 0);
+
+    // ✅ GET TRANSPORT FEE FOR THIS STUDENT
+    let transportFee = 0;
+    const transportSql = `
+      SELECT sd.distance_range, tf.amount 
+      FROM student_details sd
+      LEFT JOIN transport_fee_master tf ON sd.distance_range = tf.distance_range 
+        AND tf.school_id = sd.school_id AND tf.status = 'Active'
+      WHERE sd.student_id = ? AND sd.school_id = ? AND sd.transport_required = 'Yes'
+    `;
+
+    const transportResult = await new Promise((resolve, reject) => {
+      db.query(transportSql, [student_id, school_id], (err, result) => {
+        if (err) reject(err);
+        else resolve(result);
+      });
+    });
+
+    if (transportResult.length > 0) {
+      transportFee = parseFloat(transportResult[0].amount) || 0;
+    }
+
+    // ✅ TOTAL FEE = Regular + Add-on + Transport
+    const totalFee = regularFee + addOnFee + transportFee;
+
+    console.log('💰 Fee Breakdown:');
+    console.log('  Regular Fee:', regularFee);
+    console.log('  Add-On Fee:', addOnFee);
+    console.log('  Transport Fee:', transportFee);
+    console.log('  Total Fee:', totalFee);
+
+    // ✅ GET PREVIOUS PAID FOR THIS MONTH
+    const getPreviousPaidSql = `
+      SELECT 
+        COALESCE(SUM(CAST(paid_amount AS DECIMAL(10,2))), 0) as total_paid,
+        COALESCE(SUM(CAST(discount_amount AS DECIMAL(10,2))), 0) as total_discount,
+        COALESCE(SUM(CAST(late_fine_amount AS DECIMAL(10,2))), 0) as total_late_fine,
+        COALESCE(SUM(CAST(advance_amount AS DECIMAL(10,2))), 0) as total_advance
+      FROM fee_payments 
+      WHERE student_id = ? 
+        AND class_id = ? 
+        AND section_id = ? 
+        AND session_id = ? 
+        AND month = ? 
+        AND status = 'Active'
+    `;
+
+    const previousResult = await new Promise((resolve, reject) => {
+      db.query(getPreviousPaidSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    const previousPaid = parseFloat(previousResult?.total_paid || 0);
+    const previousDiscount = parseFloat(previousResult?.total_discount || 0);
+    const previousLateFine = parseFloat(previousResult?.total_late_fine || 0);
+    const previousAdvance = parseFloat(previousResult?.total_advance || 0);
+
+    // ✅ CALCULATE
+    const discount = parseFloat(discount_amount) || 0;
+    const lateFine = parseFloat(late_fine_amount) || 0;
+    const paidAmount = parseFloat(total_amount) || 0;
+    
+    const totalPaidSoFar = previousPaid + paidAmount;
+    const totalDiscountSoFar = previousDiscount + discount;
+    const totalLateFineSoFar = previousLateFine + lateFine;
+    
+    // ✅ Net Payable = Total Fee - Discount + Late Fine
+    const netPayable = totalFee - totalDiscountSoFar + totalLateFineSoFar;
+    
+    // ✅ Determine advance and due
+    let finalAdvance = 0;
+    let finalDue = 0;
+    
+    if (totalPaidSoFar > netPayable) {
+      finalAdvance = totalPaidSoFar - netPayable;
+    } else if (totalPaidSoFar < netPayable) {
+      finalDue = netPayable - totalPaidSoFar;
+    }
+
+    // ✅ Status
+    let status = 'Partial';
+    if (finalDue <= 0 && finalAdvance === 0) {
+      status = 'Paid';
+    } else if (finalAdvance > 0) {
+      status = 'Advance';
+    } else if (totalPaidSoFar > 0) {
+      status = 'Partial';
+    } else {
+      status = 'Not Paid';
+    }
+
+    console.log('📊 Payment Summary:');
+    console.log('  Total Fee:', totalFee);
+    console.log('  Transport Fee:', transportFee);
+    console.log('  Paid Amount:', paidAmount);
+    console.log('  Total Paid:', totalPaidSoFar);
+    console.log('  Discount:', discount);
+    console.log('  Late Fine:', lateFine);
+    console.log('  Final Advance:', finalAdvance);
+    console.log('  Final Due:', finalDue);
+    console.log('  Status:', status);
+
+    // ✅ INSERT INTO fee_payments
+    const insertSql = `
+      INSERT INTO fee_payments 
+      (payment_id, student_id, class_id, section_id, session_id, school_id, month, year,
+       paid_amount, discount_amount, advance_amount, late_fine_amount, transport_fee,
+       payment_date, payment_method, receipt_number, 
+       transaction_id, remarks, status, created_at, created_by) 
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+
+    await new Promise((resolve, reject) => {
+      db.query(insertSql, [
+        payment_id, 
+        student_id, 
+        class_id || null, 
+        section_id || null, 
+        session_id || null, 
+        school_id || null,
+        month || null, 
+        year,
+        paidAmount,
+        discount,
+        finalAdvance,
+        lateFine,
+        transportFee,
+        payment_date || currentDateTime.split(' ')[0], 
+        payment_method,
+        finalReceiptNumber, 
+        transaction_id || null, 
+        remarks || null,
+        status, 
+        currentDateTime, 
+        created_by || 'admin'
+      ], (err) => {
+        if (err) {
+          console.error('❌ Insert error:', err);
+          reject(err);
+        } else {
+          console.log('✅ Payment inserted');
+          resolve();
+        }
+      });
+    });
+
+    // ✅ UPDATE OR INSERT INTO fee_due
+    const checkDueSql = `
+      SELECT id FROM fee_due 
+      WHERE student_id = ? AND class_id = ? AND section_id = ? AND session_id = ? AND month = ?
+    `;
+
+    const existingDue = await new Promise((resolve, reject) => {
+      db.query(checkDueSql, [student_id, class_id, section_id, session_id, month], (err, result) => {
+        if (err) reject(err);
+        else resolve(result[0]);
+      });
+    });
+
+    if (existingDue) {
+      await new Promise((resolve, reject) => {
+        db.query(
+          `UPDATE fee_due 
+           SET total_fee = ?, paid_fee = ?, due_fee = ?, status = ?,
+               discount_applied = ?, advance_applied = ?, late_fine_applied = ?,
+               transport_fee_applied = ?,
+               updated_at = ?, updated_by = ?
+           WHERE id = ?`,
+          [
+            totalFee, 
+            totalPaidSoFar, 
+            finalDue, 
+            status,
+            totalDiscountSoFar,
+            finalAdvance,
+            totalLateFineSoFar,
+            transportFee, 
+            currentDateTime, 
+            created_by || 'admin', 
+            existingDue.id
+          ],
+          (err) => {
+            if (err) {
+              console.error('❌ Update fee_due error:', err);
+              reject(err);
+            } else {
+              console.log('✅ fee_due updated');
+              resolve();
+            }
+          }
+        );
+      });
+    } else {
+      const due_id = `DUE${Date.now()}`;
+      await new Promise((resolve, reject) => {
+        db.query(
+          `INSERT INTO fee_due 
+          (due_id, student_id, class_id, section_id, session_id, month, year, school_id,
+           total_fee, paid_fee, due_fee, status, 
+           discount_applied, advance_applied, late_fine_applied, transport_fee_applied,
+           created_at, created_by) 
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            due_id, 
+            student_id, 
+            class_id, 
+            section_id, 
+            session_id, 
+            month || null, 
+            year,
+            school_id || null,
+            totalFee, 
+            totalPaidSoFar, 
+            finalDue, 
+            status,
+            totalDiscountSoFar,
+            finalAdvance,
+            totalLateFineSoFar,
+            transportFee, // ✅ NEW: transport_fee_applied
+            currentDateTime, 
+            created_by || 'admin'
+          ],
+          (err) => {
+            if (err) {
+              console.error('❌ Insert fee_due error:', err);
+              reject(err);
+            } else {
+              console.log('✅ fee_due inserted');
+              resolve();
+            }
+          }
+        );
+      });
+    }
+
+    res.json({ 
+      success: true, 
+      message: 'Payment recorded successfully', 
+      data: { 
+        receipt_number: finalReceiptNumber,
+        payment_id: payment_id,
+        total_fee: totalFee,
+        transport_fee: transportFee,
+        total_paid: totalPaidSoFar,
+        final_due: finalDue,
+        final_advance: finalAdvance,
+        discount: totalDiscountSoFar,
+        late_fine: totalLateFineSoFar,
+        payment_status: status
+      }
+    });
+
+  } catch (error) {
+    console.error('❌ Error saving payment:', error);
+    res.status(500).json({ 
+      success: false, 
+      message: 'Failed to record payment',
+      error: error.message 
+    });
+  }
+});
+
+
+
+// =============================================
+// MASTER TRANSPORT FEE API - WITH AMOUNT
+// =============================================
+
+// Generate Transport Fee ID
+const generateTransportFeeId = async (db, school_id) => {
+  return new Promise((resolve, reject) => {
+    const sql = `
+      SELECT transport_fee_id FROM transport_fee_master 
+      WHERE school_id = ? 
+      ORDER BY id DESC LIMIT 1
+    `;
+    
+    db.query(sql, [school_id], (err, result) => {
+      if (err) return reject(err);
+      let newId = 'TF0001';
+      if (result.length > 0 && result[0].transport_fee_id) {
+        const match = result[0].transport_fee_id.match(/\d+/);
+        if (match) newId = `TF${(parseInt(match[0]) + 1).toString().padStart(4, '0')}`;
+      }
+      resolve(newId);
+    });
+  });
+};
+
+// =============================================
+// 1. GET ALL TRANSPORT FEES - SCHOOL WISE
+// =============================================
+app.get('/erp/transport-fees', (req, res) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      id,
+      school_id,
+      transport_fee_id,
+      transport_fee_name,
+      distance_range,
+      amount,
+      status,
+      created_at,
+      updated_at,
+      created_by,
+      updated_by
+    FROM transport_fee_master 
+    WHERE school_id = ? 
+    ORDER BY id DESC
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('Error fetching transport fees:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching transport fees',
+        error: err.message
+      });
+    }
+    res.json({ success: true, data: result });
+  });
+});
+
+// =============================================
+// 2. GET SINGLE TRANSPORT FEE
+// =============================================
+app.get('/erp/transport-fees/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      id,
+      school_id,
+      transport_fee_id,
+      transport_fee_name,
+      distance_range,
+      amount,
+      status,
+      created_at,
+      updated_at,
+      created_by,
+      updated_by
+    FROM transport_fee_master 
+    WHERE id = ? AND school_id = ?
+  `;
+  
+  db.query(sql, [id, school_id], (err, result) => {
+    if (err) {
+      console.error('Error fetching transport fee:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching transport fee',
+        error: err.message
+      });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Transport fee not found'
+      });
+    }
+    res.json({ success: true, data: result[0] });
+  });
+});
+
+// =============================================
+// 3. CREATE TRANSPORT FEE - SCHOOL WISE
+// =============================================
+app.post('/erp/transport-fees', async (req, res) => {
+  console.log('📥 POST Request Body:', req.body);
+  
+  const {
+    school_id,
+    transport_fee_name,
+    distance_range,
+    amount,
+    status,
+    created_by
+  } = req.body;
+  
+  // ✅ Validation
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!transport_fee_name || !transport_fee_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Transport fee name is required'
+    });
+  }
+  
+  if (!distance_range || !distance_range.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Distance range is required'
+    });
+  }
+  
+  if (!amount || amount.trim() === '' || parseFloat(amount) <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid amount is required'
+    });
+  }
+  
+  try {
+    const transport_fee_id = await generateTransportFeeId(db, school_id);
+    const currentDateTime = getCurrentDateTime();
+    
+    const sql = `
+      INSERT INTO transport_fee_master 
+      (school_id, transport_fee_id, transport_fee_name, distance_range, amount, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+    
+    db.query(sql, [
+      school_id,
+      transport_fee_id,
+      transport_fee_name.trim(),
+      distance_range.trim(),
+      amount.trim(),
+      status || 'Active',
+      currentDateTime,
+      created_by || 'admin'
+    ], (err, result) => {
+      if (err) {
+        console.error('Insert error:', err);
+        return res.status(500).json({
+          success: false,
+          message: 'Failed to create transport fee',
+          error: err.message
+        });
+      }
+      
+      res.json({
+        success: true,
+        message: 'Transport fee added successfully',
+        data: {
+          id: result.insertId,
+          transport_fee_id: transport_fee_id,
+          transport_fee_name: transport_fee_name,
+          distance_range: distance_range,
+          amount: amount
+        }
+      });
+    });
+  } catch (error) {
+    console.error('Server error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Server error',
+      error: error.message
+    });
+  }
+});
+
+// =============================================
+// 4. UPDATE TRANSPORT FEE - SCHOOL WISE
+// =============================================
+app.put('/erp/transport-fees/:id', (req, res) => {
+  const { id } = req.params;
+  console.log('🔵 PUT Request - ID:', id);
+  console.log('📥 PUT Request Body:', req.body);
+  
+  const {
+    school_id,
+    transport_fee_name,
+    distance_range,
+    amount,
+    status,
+    updated_by
+  } = req.body;
+  
+  // ✅ Validation
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  if (!transport_fee_name || !transport_fee_name.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Transport fee name is required'
+    });
+  }
+  
+  if (!distance_range || !distance_range.trim()) {
+    return res.status(400).json({
+      success: false,
+      message: 'Distance range is required'
+    });
+  }
+  
+  if (!amount || amount.trim() === '' || parseFloat(amount) <= 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'Valid amount is required'
+    });
+  }
+  
+  const currentDateTime = getCurrentDateTime();
+  
+  const sql = `
+    UPDATE transport_fee_master 
+    SET 
+      transport_fee_name = ?,
+      distance_range = ?,
+      amount = ?,
+      status = ?,
+      updated_by = ?,
+      updated_at = ?
+    WHERE id = ? AND school_id = ?
+  `;
+  
+  db.query(sql, [
+    transport_fee_name.trim(),
+    distance_range.trim(),
+    amount.trim(),
+    status || 'Active',
+    updated_by || 'admin',
+    currentDateTime,
+    id,
+    school_id
+  ], (err, result) => {
+    if (err) {
+      console.error('Update error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Failed to update transport fee',
+        error: err.message
+      });
+    }
+    
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Transport fee not found'
+      });
+    }
+    
+    res.json({
+      success: true,
+      message: 'Transport fee updated successfully'
+    });
+  });
+});
+
+// =============================================
+// 5. DELETE TRANSPORT FEE - SCHOOL WISE
+// =============================================
+// =============================================
+// 5. DELETE TRANSPORT FEE - SCHOOL WISE (FIXED)
+// =============================================
+app.delete('/erp/transport-fees/:id', (req, res) => {
+  const { id } = req.params;
+  const { school_id } = req.query;
+  
+  console.log('🗑️ Deleting transport fee:', { id, school_id });
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  // ✅ Check if transport fee exists and belongs to this school
+  const checkSql = "SELECT id FROM transport_fee_master WHERE id = ? AND school_id = ?";
+  db.query(checkSql, [id, school_id], (err, checkResult) => {
+    if (err) {
+      console.error('❌ Check error:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error checking transport fee',
+        error: err.message
+      });
+    }
+    
+    if (checkResult.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Transport fee not found for this school'
+      });
+    }
+    
+    // ✅ Check if transport fee is used in student_details
+    const checkUsageSql = "SELECT COUNT(*) as count FROM student_details WHERE distance_range = (SELECT distance_range FROM transport_fee_master WHERE id = ?) AND school_id = ?";
+    db.query(checkUsageSql, [id, school_id], (err, usageResult) => {
+      if (err) {
+        console.error('❌ Usage check error:', err);
+        // Allow deletion even if check fails
+      }
+      
+      // If used by students, show warning but still allow delete (optional)
+      if (usageResult && usageResult[0] && usageResult[0].count > 0) {
+        console.log(`⚠️ Warning: This transport fee is used by ${usageResult[0].count} student(s)`);
+        // Uncomment below to block deletion
+        // return res.status(400).json({
+        //   success: false,
+        //   message: `Cannot delete: This transport fee is used by ${usageResult[0].count} student(s)`
+        // });
+      }
+      
+      // ✅ DELETE from transport_fee_master
+      const deleteSql = "DELETE FROM transport_fee_master WHERE id = ? AND school_id = ?";
+      db.query(deleteSql, [id, school_id], (err, result) => {
+        if (err) {
+          console.error('❌ Delete error:', err);
+          return res.status(500).json({
+            success: false,
+            message: 'Failed to delete transport fee',
+            error: err.message
+          });
+        }
+        
+        if (result.affectedRows === 0) {
+          return res.status(404).json({
+            success: false,
+            message: 'Transport fee not found'
+          });
+        }
+        
+        console.log('✅ Transport fee deleted successfully, ID:', id);
+        res.json({
+          success: true,
+          message: 'Transport fee deleted successfully'
+        });
+      });
+    });
+  });
+});
+
+// =============================================
+// 6. GET TRANSPORT FEE SUMMARY
+// =============================================
+app.get('/erp/transport-fees-summary', (req, res) => {
+  const { school_id } = req.query;
+  
+  if (!school_id) {
+    return res.status(400).json({
+      success: false,
+      message: 'School ID is required'
+    });
+  }
+  
+  const sql = `
+    SELECT 
+      COUNT(*) as total_fees,
+      SUM(CAST(amount AS DECIMAL(10,2))) as total_amount,
+      SUM(CASE WHEN status = 'Active' THEN 1 ELSE 0 END) as active_fees,
+      SUM(CASE WHEN status = 'Inactive' THEN 1 ELSE 0 END) as inactive_fees
+    FROM transport_fee_master
+    WHERE school_id = ?
+  `;
+  
+  db.query(sql, [school_id], (err, result) => {
+    if (err) {
+      console.error('Error fetching summary:', err);
+      return res.status(500).json({
+        success: false,
+        message: 'Error fetching summary',
+        error: err.message
+      });
+    }
+    res.json({
+      success: true,
+      data: result[0] || { 
+        total_fees: 0, 
+        total_amount: 0,
+        active_fees: 0, 
+        inactive_fees: 0 
+      }
+    });
+  });
+});
+
+console.log('✅ Transport Fee Master APIs with Amount loaded successfully');
+
+
+
+
+
+
+app.listen(PORT,  (req, res) => {
+  console.log(`Server is listening on port ${PORT}`);
+});  
+
+//WOKING
+
